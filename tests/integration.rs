@@ -2368,6 +2368,8 @@ fn test_version_on_a_terminal_has_no_banner() {
         format!("bip39key {}", env!("CARGO_PKG_VERSION")),
         "{stdout}"
     );
+}
+
 /// The public key text an HTML receipt carries.
 fn public_key_from_html(html: &str) -> String {
     let attr = "data-bip39key-public-key=\"";
