@@ -27,4 +27,12 @@ ignore = [
     # basic-toml is unmaintained (no fix exists). Reached only via `age`'s
     # i18n support in dev-dependencies; not in the shipped binary.
     "RUSTSEC-2026-0374",
+    # curve25519-dalek AVX-512 scalar multiplication bug, fixed in 5.1.0. The
+    # shipped binary uses 5.1.0 (via ed25519-dalek 3 and x25519-dalek 3). The
+    # affected 4.1.3 remains only under `pgp` 0.21 and `ssh-key` 0.6, the
+    # latest of each, which are test oracles in dev-dependencies. In 4.x the
+    # AVX-512 backend only exists on a nightly compiler, and this project
+    # builds and tests on stable. Remove when `pgp` and `ssh-key` move to
+    # curve25519-dalek 5.
+    "RUSTSEC-2026-0620",
 ]

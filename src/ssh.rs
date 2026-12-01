@@ -7,7 +7,6 @@ use base64::Engine as _;
 use aes::cipher::{KeyIvInit, StreamCipher};
 use bcrypt_pbkdf::bcrypt_pbkdf;
 use byteorder::{BigEndian, ByteOrder, LittleEndian, WriteBytesExt};
-use rand::RngCore;
 use std::io::Write;
 
 type Aes256Ctr = ctr::Ctr64BE<aes::Aes256>;
@@ -79,7 +78,8 @@ fn put_ssh_key_with_passphrase(
     put_string("bcrypt", cursor)?;
     // Get a seed.
     let mut randbuf = [0u8; 20];
-    rand::rngs::OsRng.fill_bytes(&mut randbuf);
+    getrandom::fill(&mut randbuf)
+        .map_err(|err| anyhow::anyhow!("Could not get random bytes for the bcrypt salt: {err}"))?;
     let salt = &randbuf[..16];
     let check = LittleEndian::read_u32(&randbuf[16..20]);
     let rounds = 512;
@@ -96,7 +96,8 @@ fn put_ssh_key_with_passphrase(
     // buffer with it.
     let mut buf = [0u8; 48];
     bcrypt_pbkdf(passphrase, salt, rounds, &mut buf)?;
-    let mut stream = Aes256Ctr::new(buf[..32].into(), buf[32..].into());
+    let mut stream = Aes256Ctr::new_from_slices(&buf[..32], &buf[32..])
+        .map_err(|_| anyhow::anyhow!("bcrypt key or IV has the wrong length"))?;
     stream.apply_keystream(content);
     put_bytes(content, cursor)?;
     Ok(())

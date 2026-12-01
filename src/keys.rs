@@ -121,6 +121,9 @@ fn run_argon(bytes: &[u8], user_id: &str, use_rfc9106_settings: bool) -> Result<
             mem_cost: 64 * 1024,
             time_cost: 32,
             lanes: 8,
+            // One thread per lane. This changes how long the hash takes, not
+            // its value: the lane count is what the output depends on.
+            thread_mode: argon2::ThreadMode::Parallel,
             secret: &[],
             ad: &[],
             hash_length: 64,
@@ -329,21 +332,28 @@ mod tests {
     fn argon2id_rfc9106_vector() {
         let secret = [0x03; 8];
         let ad = [0x04; 12];
-        let config = argon2::Config {
-            variant: argon2::Variant::Argon2id,
-            version: argon2::Version::Version13,
-            mem_cost: 32,
-            time_cost: 3,
-            lanes: 4,
-            secret: &secret,
-            ad: &ad,
-            hash_length: 32,
-        };
-        let tag = argon2::hash_raw(&[0x01; 32], &[0x02; 16], &config).unwrap();
-        assert_eq!(
-            tag,
-            unhex("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
-        );
+        // Both thread modes must give the RFC's tag: run_argon hashes its 8
+        // lanes in parallel, which is only safe because threading changes the
+        // time taken and never the output.
+        for thread_mode in [argon2::ThreadMode::Sequential, argon2::ThreadMode::Parallel] {
+            let config = argon2::Config {
+                variant: argon2::Variant::Argon2id,
+                version: argon2::Version::Version13,
+                mem_cost: 32,
+                time_cost: 3,
+                lanes: 4,
+                thread_mode,
+                secret: &secret,
+                ad: &ad,
+                hash_length: 32,
+            };
+            let tag = argon2::hash_raw(&[0x01; 32], &[0x02; 16], &config).unwrap();
+            assert_eq!(
+                tag,
+                unhex("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+                "{thread_mode:?}"
+            );
+        }
     }
 
     // Pin the parameters behind -r/--use-rfc9106-settings. They come from the

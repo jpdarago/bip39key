@@ -62,7 +62,7 @@ fn binary_sha256() -> String {
         Some(path) => {
             use sha2::Digest;
             match std::fs::read(&path) {
-                Ok(bytes) => format!("{:x}", sha2::Sha256::digest(&bytes)),
+                Ok(bytes) => hex::encode(sha2::Sha256::digest(&bytes)),
                 Err(_) => "unavailable".to_string(),
             }
         }

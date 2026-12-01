@@ -9,41 +9,47 @@ repository = "https://github.com/jpdarago/bip39key"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-aes = "0.8.1"
+aes = "0.9"
 anyhow = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 bech32 = "0.12"
-bcrypt-pbkdf = "0.10.0"
+bcrypt-pbkdf = "0.11"
 byteorder = "1.4.3"
-cfb-mode = "0.8.1"
+cfb-mode = "0.9"
 clap = { version = "4.4.11", features = ["derive"] }
-ctr = "0.9.1"
-ed25519-dalek = "2.1.0"
+ctr = "0.10"
+ed25519-dalek = "3"
+# Operating system randomness for the S2K and bcrypt salts, the only random
+# bytes bip39key uses. Called directly: a general-purpose RNG crate is not
+# needed to fill two salts.
+getrandom = "0.4"
 hex = "0.4.3"
-hkdf = "0.12"
-hmac = "0.12.1"
+hkdf = "0.13"
+hmac = "0.13"
 inquire = "0.9.4"
-pbkdf2 = { version = "0.12.2", features = ["simple"] }
+pbkdf2 = "0.13"
 # QR code generation for receipts. No default features: the SVG and terminal
 # renderers are hand-rolled in html_receipt.rs, so the image crate is unused.
-qrcode = { version = "0.14", default-features = false }
-rand = { version = "0.8.5", features = ["getrandom"] }
-rust-argon2 = "2.0.0"
-sha1 = "0.10.0"
-sha2 = "0.10.2"
+qrcode = { version = "0.15", default-features = false }
+rust-argon2 = "3"
+sha1 = "0.11"
+sha2 = "0.11"
 strsim = "0.11.1"
-tiny-bip39 = "1.0.0"
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+tiny-bip39 = "2"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [build-dependencies]
 clap = { version = "4.4.11", features = ["derive"] }
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 
 [dev-dependencies]
-age = "0.12"
+age = "0.13"
 duct = "1"
 pgp = { version = "0.21", default-features = false }
 proptest = "1"
+# rPGP's signing API takes a rand 0.8 RNG, so this follows `pgp`, not the
+# latest rand.
+rand = "0.8"
 ssh-key = { version = "0.6", features = ["ed25519", "encryption"] }
 tempfile = "3"
