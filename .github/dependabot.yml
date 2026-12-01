@@ -21,8 +21,16 @@ updates:
           - "cfb-mode"
           - "ctr"
           - "hkdf"
+          - "hmac"
+          - "pbkdf2"
           - "sha1"
           - "sha2"
+      # ed25519-dalek and x25519-dalek share curve25519-dalek, and a major bump
+      # of one alone leaves two copies of the curve code in the binary.
+      dalek:
+        patterns:
+          - "ed25519-dalek"
+          - "x25519-dalek"
       patch-and-minor:
         update-types:
           - minor

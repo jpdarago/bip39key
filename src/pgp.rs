@@ -4,10 +4,9 @@ use crate::types::*;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 
-use aes::cipher::{AsyncStreamCipher, KeyIvInit};
+use aes::cipher::KeyIvInit;
 use byteorder::{BigEndian, ByteOrder, WriteBytesExt};
 use ed25519_dalek::Signer;
-use rand::RngCore;
 use sha2::Digest;
 use std::io::Write;
 
@@ -110,7 +109,8 @@ fn s2k_key(passphrase: &str, salt: &[u8], count: usize) -> Vec<u8> {
 
 fn s2k_encrypt(key: &[u8], passphrase: &str, out: &mut ByteCursor) -> Result<()> {
     let mut salt_and_iv = [0u8; 24];
-    rand::rngs::OsRng.fill_bytes(&mut salt_and_iv);
+    getrandom::fill(&mut salt_and_iv)
+        .map_err(|err| anyhow::anyhow!("Could not get random bytes for the S2K salt: {err}"))?;
     let max_s2k_count = s2k_byte_count(0xFF);
     let salt = &salt_and_iv[..8];
     let iv = &salt_and_iv[8..];
@@ -121,7 +121,9 @@ fn s2k_encrypt(key: &[u8], passphrase: &str, out: &mut ByteCursor) -> Result<()>
     mac.update(&data);
     data.extend(mac.finalize());
     // Encrypt data using AES.
-    Aes256Cfb::new(encrypt_key.as_slice().into(), iv.into()).encrypt(&mut data);
+    Aes256Cfb::new_from_slices(&encrypt_key, iv)
+        .map_err(|_| anyhow::anyhow!("S2K key or IV has the wrong length"))?
+        .encrypt(&mut data);
     // S2K Encrypted. AES256, Iterated and Salted S2k, SHA-256
     out.write_all(&[254, 9, 3, 8])?;
     out.write_all(salt)?;

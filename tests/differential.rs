@@ -355,6 +355,10 @@ proptest! {
         let identity_line = file.lines().last().unwrap();
         let identity = age::x25519::Identity::from_str(identity_line)
             .expect("age rejected the identity");
+        // age 0.13 deprecates classic X25519 recipients in favor of its
+        // post-quantum ones for *new* keys. bip39key derives classic X25519
+        // age keys, so that is the type to check against.
+        #[allow(deprecated)]
         let recipient = age::x25519::Recipient::from_str(recipient_line.trim())
             .expect("age rejected the recipient");
         prop_assert_eq!(identity.to_public().to_string(), recipient.to_string());

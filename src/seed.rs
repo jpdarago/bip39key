@@ -3,31 +3,27 @@ use crate::types::*;
 use crate::cli::SeedFormat;
 use anyhow::bail;
 use bip39::{Language, Mnemonic};
-use hmac::Mac;
+use hmac::{KeyInit, Mac};
 use inquire::validator::Validation;
 use inquire::{CustomUserError, Text};
-use pbkdf2::password_hash::{PasswordHasher, SaltString};
 use std::io::{self, BufRead, Write};
 use std::sync::OnceLock;
 use strsim::levenshtein;
 
 type HmacSha512 = hmac::Hmac<sha2::Sha512>;
 
-fn electrum_seed(phrase: &str) -> pbkdf2::password_hash::Result<Vec<u8>> {
-    let params = pbkdf2::Params {
-        rounds: 2048,
-        output_length: 32,
-    };
-    let salt = SaltString::from_b64("electrum")?;
-    let entropy = pbkdf2::Pbkdf2.hash_password_customized(
-        phrase.as_bytes(),
-        Some(pbkdf2::Algorithm::Pbkdf2Sha512.ident()),
-        None,
-        params,
-        &salt,
-    )?;
-    let hash = entropy.hash.unwrap();
-    Ok(hash.as_bytes().to_vec())
+/// The PBKDF2 salt for Electrum seeds: the six bytes that the string
+/// "electrum" decodes to as unpadded base64. Electrum itself uses the eight
+/// ASCII bytes of "electrum". This tool has always used the decoded form (it
+/// once passed the string through a base64 salt type), and every
+/// Electrum-derived key depends on it, so it can never change. See "Known
+/// bugs" in README.md.
+const ELECTRUM_SALT: [u8; 6] = [0x7a, 0x57, 0x9c, 0xb6, 0xbb, 0xa6];
+
+fn electrum_seed(phrase: &str) -> Vec<u8> {
+    let mut seed = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha512>(phrase.as_bytes(), &ELECTRUM_SALT, 2048, &mut seed);
+    seed.to_vec()
 }
 
 fn is_valid_electrum_phrase(phrase: &str) -> bool {
@@ -134,11 +130,7 @@ pub fn decode_phrase(seed_format: &SeedFormat, phrase: &str) -> Result<Vec<u8>> 
                 // land in terminal scrollback and logs.
                 bail!("Not a valid Electrum seed phrase (seed version check failed)");
             }
-            let result = electrum_seed(phrase);
-            if let Err(err) = result {
-                bail!("Failed to build seed phrase {:?}", err);
-            }
-            Ok(result.unwrap())
+            Ok(electrum_seed(phrase))
         }
     }
 }
@@ -428,8 +420,7 @@ mod vector_tests {
     //
     // bip39key's Electrum seed is NOT Electrum's BIP32 seed. Electrum runs
     // PBKDF2-HMAC-SHA512(phrase, salt = b"electrum", 2048). electrum_seed()
-    // passes "electrum" through SaltString::from_b64, so PBKDF2 gets the six
-    // base64-*decoded* bytes 7a579cb6bba6 as its salt instead. The output is
+    // uses the six base64-*decoded* bytes 7a579cb6bba6 as its salt instead. The output is
     // still a deterministic function of the phrase, and it only feeds Argon2id,
     // but it can never be changed: every Electrum-derived key depends on it.
     //

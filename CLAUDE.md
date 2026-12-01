@@ -21,7 +21,7 @@ cargo test --release --test integration  # Integration tests only
 devenv test                              # Run the whole suite (via devenv)
 ```
 
-Tests come in two layers. `tests/integration.rs` exercises the binary end-to-end against GPG and ssh-keygen; these are slow, because each one pays for a real Argon2id derivation (4.0s on the default config, 1.6s on RFC 9106). Golden test files (`test/message-*.gpg`) contain encrypted messages that must decrypt correctly with known seed/passphrase combos.
+Tests come in two layers. `tests/integration.rs` exercises the binary end-to-end against GPG and ssh-keygen; these are slow, because each one pays for a real Argon2id derivation (about 0.5s on the default config on a machine with 8 or more cores, since its 8 lanes are hashed in parallel, and 2 to 3s on RFC 9106, which has a single lane). Golden test files (`test/message-*.gpg`) contain encrypted messages that must decrypt correctly with known seed/passphrase combos.
 
 Unit and property tests live in `#[cfg(test)]` modules inside the library (`src/pgp.rs`, `src/ssh.rs`, `src/age.rs`, `src/seed.rs`, `src/passphrase.rs`, `src/plan.rs`) and run in microseconds, since they test the pure encoders rather than key derivation. `proptest` covers packet length headers, MPI encoding, the armor CRC-24, and the OpenSSH length-prefix framing and padding. Prefer adding coverage here when the behavior under test does not need a derived key.
 
