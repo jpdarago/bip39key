@@ -23,7 +23,7 @@
       # Static musl build (reproducible, portable)
       bip39key = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
         pname = "bip39key";
-        version = "1.10.2";
+        version = "1.11.0";
 
         src = ./.;
 
