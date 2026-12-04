@@ -844,6 +844,8 @@ enum Verify {
     SshPublic,
     AgeSecret,
     AgePublic,
+    AgePqSecret,
+    AgePqPublic,
 }
 
 fn golden_vector_path(name: &str) -> PathBuf {
@@ -909,10 +911,15 @@ fn verify_golden_output(verify: Verify, output: &[u8], user_id: &str) {
                 "public key line does not carry the user ID as its comment: {line}"
             );
         }
-        Verify::AgeSecret => {
+        Verify::AgeSecret | Verify::AgePqSecret => {
             // age-keygen must accept the identity and derive the same
             // recipient that the "# public key:" comment advertises.
             let keygen = run_age_keygen_y(output).unwrap();
+            assert!(
+                keygen.status.success(),
+                "age-keygen rejected the identity: {}",
+                String::from_utf8_lossy(&keygen.stderr)
+            );
             let derived = String::from_utf8_lossy(&keygen.stdout);
             let text = String::from_utf8_lossy(output);
             let advertised = text
@@ -921,15 +928,25 @@ fn verify_golden_output(verify: Verify, output: &[u8], user_id: &str) {
                 .expect("identity file has no '# public key:' comment");
             assert_eq!(derived.trim(), advertised);
             let identity = text.lines().last().unwrap();
+            let prefix = match verify {
+                Verify::AgePqSecret => "AGE-SECRET-KEY-PQ-1",
+                _ => "AGE-SECRET-KEY-1",
+            };
             assert!(
-                identity.starts_with("AGE-SECRET-KEY-1"),
+                identity.starts_with(prefix),
                 "not an age identity line: {identity}"
             );
         }
-        Verify::AgePublic => {
+        Verify::AgePublic | Verify::AgePqPublic => {
             let line = String::from_utf8_lossy(output);
             let line = line.trim();
-            assert!(line.starts_with("age1"), "not an age recipient: {line}");
+            let (prefix, len) = match verify {
+                // HRP, separator, 1216 bytes in 5-bit groups, 6-char checksum.
+                Verify::AgePqPublic => ("age1pq1", 7 + 1946 + 6),
+                _ => ("age1", 4 + 52 + 6),
+            };
+            assert!(line.starts_with(prefix), "not an age recipient: {line}");
+            assert_eq!(line.len(), len, "wrong recipient length: {line}");
             assert!(!line.contains('\n'), "recipient output has extra lines");
         }
     }
@@ -1090,6 +1107,16 @@ golden_vectors! {
         BIP39, userid(), ["-f", "age", "-p", PASS, "--algorithm", "hkdf"], Verify::AgeSecret);
     golden_age_hkdf_public(
         BIP39, userid(), ["-f", "age", "--algorithm", "hkdf", "-k"], Verify::AgePublic);
+
+    // Post-quantum age output (ML-KEM-768 + X25519), from its own HKDF info
+    // string, independent of the classic age key.
+    golden_age_pq_hkdf_secret(
+        BIP39, userid(), ["-f", "age-pq", "--algorithm", "hkdf"], Verify::AgePqSecret);
+    golden_age_pq_hkdf_passphrase_secret(
+        BIP39, userid(), ["-f", "age-pq", "-p", PASS, "--algorithm", "hkdf"],
+        Verify::AgePqSecret);
+    golden_age_pq_hkdf_public(
+        BIP39, userid(), ["-f", "age-pq", "--algorithm", "hkdf", "-k"], Verify::AgePqPublic);
 }
 
 // --- Relationships between golden vectors ---
@@ -1281,6 +1308,59 @@ fn test_golden_age_secret_matches_public() {
 }
 
 #[test]
+fn test_golden_age_pq_secret_matches_public() {
+    let secret = String::from_utf8(read_golden("golden_age_pq_hkdf_secret")).unwrap();
+    let public = String::from_utf8(read_golden("golden_age_pq_hkdf_public")).unwrap();
+    assert!(
+        secret.contains(&format!("# public key: {}", public.trim())),
+        "-k printed a different recipient from the identity file"
+    );
+}
+
+#[test]
+fn test_golden_age_pq_passphrase_changes_derived_key() {
+    assert_ne!(
+        read_golden("golden_age_pq_hkdf_passphrase_secret"),
+        read_golden("golden_age_pq_hkdf_secret"),
+        "the passphrase made no difference to the age-pq key"
+    );
+}
+
+#[test]
+fn test_golden_age_pq_differs_from_classic_age_key() {
+    // The post-quantum key has its own HKDF info string. If it reused the
+    // classic age seed, X-Wing would still expand it to a different X25519
+    // key, so compare the seeds themselves: the identities' data parts.
+    let pq = String::from_utf8(read_golden("golden_age_pq_hkdf_secret")).unwrap();
+    let classic = String::from_utf8(read_golden("golden_age_hkdf_secret")).unwrap();
+    let pq_seed = bech32_data(pq.lines().last().unwrap());
+    let classic_seed = bech32_data(classic.lines().last().unwrap());
+    assert_eq!(pq_seed.len(), 32);
+    assert_eq!(classic_seed.len(), 32);
+    assert_ne!(
+        pq_seed, classic_seed,
+        "the age-pq key reuses the classic age key; it must be derived separately"
+    );
+}
+
+#[test]
+fn test_age_pq_encrypt_decrypt_round_trip() {
+    let identity = run_bip39key(BIP39, &userid(), &["-f", "age-pq", "-g", "hkdf", "-r"]).unwrap();
+    let recipient = run_bip39key(
+        BIP39,
+        &userid(),
+        &["-f", "age-pq", "-g", "hkdf", "-r", "-k"],
+    )
+    .unwrap();
+    let recipient = String::from_utf8(recipient.stdout).unwrap();
+    let plaintext = b"bip39key age-pq round trip";
+    assert_eq!(
+        age_round_trip(recipient.trim(), &identity.stdout, plaintext),
+        plaintext
+    );
+}
+
+#[test]
 fn test_golden_age_passphrase_changes_derived_key() {
     assert_ne!(
         read_golden("golden_age_hkdf_passphrase_secret"),
@@ -1401,6 +1481,29 @@ fn test_golden_age_message_with_passphrase() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"Secret message\n");
+}
+
+#[test]
+fn test_golden_age_pq_message() {
+    // message-age-pq.age was encrypted with the real age binary (1.3.1) to
+    // the post-quantum recipient derived from BIP39, userid() and -g hkdf on
+    // the default Argon2id settings. A freshly derived identity must open it;
+    // the passphrase-derived one must not.
+    let identity = run_bip39key(BIP39, &userid(), &["-f", "age-pq", "-g", "hkdf"]).unwrap();
+    let output = age_decrypt_file(&identity.stdout, &golden_path("message-age-pq.age"));
+    assert!(
+        output.status.success(),
+        "age could not decrypt the golden message: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"Secret message\n");
+
+    let wrong = age_decrypt_file(
+        &read_golden("golden_age_pq_hkdf_passphrase_secret"),
+        &golden_path("message-age-pq.age"),
+    );
+    assert!(!wrong.status.success(), "the wrong identity decrypted it");
+    assert!(wrong.stdout.is_empty());
 }
 
 #[test]
@@ -2525,6 +2628,82 @@ fn test_age_receipt_roundtrip() {
     );
 
     // The wrong passphrase gives a different key, which the receipt catches.
+    let wrong = run_bip39key_raw(
+        BIP39,
+        &[
+            "--from-receipt",
+            receipt.to_str().unwrap(),
+            "-p",
+            "not the passphrase",
+            "-o",
+            tmp.path().join("wrong.txt").to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("Fingerprint mismatch"));
+    assert!(!tmp.path().join("wrong.txt").exists());
+}
+
+#[test]
+fn test_age_pq_receipt_roundtrip() {
+    // The ~2000-character post-quantum recipient is the receipt's public key;
+    // its SHA-256 stands in as the fingerprint.
+    let tmp = TempDir::new().unwrap();
+    let receipt = tmp.path().join("receipt.html");
+    let identity = tmp.path().join("identity.txt");
+    let recovered = tmp.path().join("recovered.txt");
+    run_bip39key(
+        BIP39,
+        &userid(),
+        &[
+            "-f",
+            "age-pq",
+            "-g",
+            "hkdf",
+            "-r",
+            "-p",
+            PASS,
+            "-o",
+            identity.to_str().unwrap(),
+            "--output-receipt",
+            receipt.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    let html = fs::read_to_string(&receipt).unwrap();
+    assert!(html.contains(
+        "data-bip39key-receipt=\"bip39key:1:bip39:withpass:hkdf:argon=rfc9106:format=age-pq:"
+    ));
+    let recipient = public_key_from_html(&html);
+    assert!(recipient.starts_with("age1pq1"), "{recipient}");
+    assert!(html.contains("data-bip39key-fingerprint=\"SHA256:"));
+    assert!(!html.contains("AGE-SECRET-KEY"));
+
+    let regen = run_bip39key_raw(
+        BIP39,
+        &[
+            "--from-receipt",
+            receipt.to_str().unwrap(),
+            "-p",
+            PASS,
+            "-o",
+            recovered.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        regen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&regen.stderr)
+    );
+    let recovered_identity = fs::read(&recovered).unwrap();
+    assert_eq!(fs::read(&identity).unwrap(), recovered_identity);
+    assert_eq!(
+        age_round_trip(&recipient, &recovered_identity, b"break glass"),
+        b"break glass"
+    );
+
     let wrong = run_bip39key_raw(
         BIP39,
         &[

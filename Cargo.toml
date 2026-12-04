@@ -36,6 +36,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 strsim = "0.11.1"
 tiny-bip39 = "2"
+# X-Wing (ML-KEM-768 + X25519) key generation for post-quantum age keys.
+x-wing = "0.1"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [build-dependencies]

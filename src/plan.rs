@@ -151,6 +151,7 @@ pub struct Plan {
     pub generate_encrypt_key: bool,
     pub generate_auth_key: bool,
     pub generate_age_key: bool,
+    pub generate_age_pq_key: bool,
     pub use_rfc9106_settings: bool,
     pub use_authorization_for_sign_key: bool,
 
@@ -188,6 +189,7 @@ impl Plan {
             generate_encrypt_key: self.generate_encrypt_key,
             generate_auth_key: self.generate_auth_key,
             generate_age_key: self.generate_age_key,
+            generate_age_pq_key: self.generate_age_pq_key,
             use_rfc9106_settings: self.use_rfc9106_settings,
             use_authorization_for_sign_key: self.use_authorization_for_sign_key,
         }
@@ -226,7 +228,7 @@ pub fn apply_receipt(args: &mut Args, rec: &Receipt) {
     args.just_signkey = rec.just_signkey;
     args.format = rec.format.clone();
     args.timestamp = None;
-    if rec.format == OutputFormat::Age {
+    if rec.format.is_age() {
         // An age key has no timestamps, and -n is rejected for age output:
         // an age identity cannot be encrypted, so a passphrase kept out of
         // derivation would do nothing. A `nopass` age receipt is handled by
@@ -325,7 +327,7 @@ fn validate(args: &Args) -> std::result::Result<(), PlanError> {
     if args.armor && args.format != OutputFormat::Pgp {
         bail!("Armor option (--armor/-a) only works with PGP output format.");
     }
-    if args.format == OutputFormat::Age {
+    if args.format.is_age() {
         // The age key has its own HKDF info string, so it is independent of
         // the PGP encryption subkey. xor and concat only produce the 64 bytes
         // the sign and encrypt keys already use, so they cannot derive it.
@@ -425,8 +427,7 @@ pub fn plan(
     // An age key regenerated from a `nopass` receipt takes no passphrase at
     // all. There is no key file encryption for it to be used for instead, so
     // any passphrase would feed derivation and produce a different key.
-    let passphrase_forbidden =
-        recovery.is_some_and(|r| !r.with_pass) && args.format == OutputFormat::Age;
+    let passphrase_forbidden = recovery.is_some_and(|r| !r.with_pass) && args.format.is_age();
     if passphrase_forbidden && (args.pinentry || args.passphrase.is_some()) {
         bail!(
             "The receipt records that this age key was made without a passphrase, \
@@ -435,9 +436,7 @@ pub fn plan(
     }
     // For PGP and SSH, apply_receipt turned a `nopass` receipt into -n.
     if let Some(recovery) = recovery {
-        if args.format != OutputFormat::Age
-            && recovery.with_pass == args.skip_passphrase_for_key_material
-        {
+        if !args.format.is_age() && recovery.with_pass == args.skip_passphrase_for_key_material {
             bail!("internal error: receipt passphrase role does not match -n");
         }
     }
@@ -456,7 +455,7 @@ pub fn plan(
     // key file, which is the one thing left for it to do.
     let passphrase_in_derivation = !args.skip_passphrase_for_key_material;
     // Public keys are not encrypted, and age identities cannot be.
-    let passphrase_encrypts_output = !args.public_key && args.format != OutputFormat::Age;
+    let passphrase_encrypts_output = !args.public_key && !args.format.is_age();
 
     // A passphrase that feeds derivation is checked by the receipt's
     // fingerprint, so asking for it twice adds nothing. Without a fingerprint,
@@ -488,7 +487,7 @@ pub fn plan(
         KeyAlgorithm::Concat => warnings.push(Warning::DeprecatedConcat),
         KeyAlgorithm::Hkdf => {}
     }
-    if args.format == OutputFormat::Age && !args.public_key {
+    if args.format.is_age() && !args.public_key {
         warnings.push(Warning::AgeSecretIsPlaintext);
     }
     let passphrase_was_given = matches!(
@@ -522,6 +521,7 @@ pub fn plan(
         generate_encrypt_key: !args.just_signkey,
         generate_auth_key: args.auth_subkey,
         generate_age_key: args.format == OutputFormat::Age,
+        generate_age_pq_key: args.format == OutputFormat::AgePq,
         use_rfc9106_settings: args.use_rfc9106_settings,
         use_authorization_for_sign_key: args.authorization_for_sign_key,
         format: args.format.clone(),
@@ -541,7 +541,12 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    const FORMATS: [OutputFormat; 3] = [OutputFormat::Pgp, OutputFormat::Ssh, OutputFormat::Age];
+    const FORMATS: [OutputFormat; 4] = [
+        OutputFormat::Pgp,
+        OutputFormat::Ssh,
+        OutputFormat::Age,
+        OutputFormat::AgePq,
+    ];
     const ALGORITHMS: [KeyAlgorithm; 3] =
         [KeyAlgorithm::Xor, KeyAlgorithm::Concat, KeyAlgorithm::Hkdf];
 
@@ -634,7 +639,7 @@ mod tests {
                     };
                     for recovery in RECOVERIES {
                         if recovery.is_some_and(|r| {
-                            args.format != OutputFormat::Age
+                            !args.format.is_age()
                                 && r.with_pass == args.skip_passphrase_for_key_material
                         }) {
                             continue;
@@ -711,7 +716,7 @@ mod tests {
                 plan.passphrase_in_derivation, !args.skip_passphrase_for_key_material,
                 "{args:?}"
             );
-            let secret_pgp_or_ssh = !args.public_key && args.format != OutputFormat::Age;
+            let secret_pgp_or_ssh = !args.public_key && !args.format.is_age();
             assert_eq!(
                 plan.passphrase_encrypts_output, secret_pgp_or_ssh,
                 "{args:?}"
@@ -754,7 +759,8 @@ mod tests {
     fn age_plans_are_hkdf_only_and_warn_about_plaintext() {
         for_each_plan(|args, _env, plan| {
             assert_eq!(plan.generate_age_key, plan.format == OutputFormat::Age);
-            if plan.format != OutputFormat::Age {
+            assert_eq!(plan.generate_age_pq_key, plan.format == OutputFormat::AgePq);
+            if !plan.format.is_age() {
                 assert!(!plan.warnings.contains(&Warning::AgeSecretIsPlaintext));
                 return;
             }
@@ -848,7 +854,7 @@ mod tests {
         // would feed derivation and change the key.
         for_each_invocation(|args, env, recovery| {
             let Some(recovery) = recovery else { return };
-            if args.format != OutputFormat::Age || recovery.with_pass {
+            if !args.format.is_age() || recovery.with_pass {
                 return;
             }
             if let Ok(plan) = plan(args, env, Some(recovery)) {
