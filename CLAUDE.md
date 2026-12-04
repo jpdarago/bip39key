@@ -53,7 +53,8 @@ checksum, so any change to the receipt format must bump the receipt version.
 
 ## Dependency auditing
 
-Three things run in CI and can be run locally:
+Three things run in CI and can be run locally (`devenv shell` provides
+`cargo-audit` and `cargo-deny`):
 
 ```bash
 cargo audit --deny warnings              # advisories; config in .cargo/audit.toml
