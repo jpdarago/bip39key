@@ -13,6 +13,7 @@
     rustc
     rustfmt
     cargo-audit
+    cargo-deny
   ];
 
   env.RUST_ANALYZER_LOCATION = "${pkgs.rust-analyzer}/bin/rust-analyzer";
