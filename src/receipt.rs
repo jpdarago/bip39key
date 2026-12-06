@@ -97,7 +97,8 @@ pub struct Receipt {
     /// No encrypt subkey was generated (`-j/--just-signkey`).
     pub just_signkey: bool,
     /// What was emitted: OpenPGP (the default, not written to the receipt
-    /// string), OpenSSH (`format=ssh`) or age (`format=age`).
+    /// string), OpenSSH (`format=ssh`), age (`format=age`) or post-quantum age
+    /// (`format=age-pq`).
     pub format: OutputFormat,
     pub created: i64,
     /// Absolute expiration timestamp; `None` means the key never expires.
@@ -142,6 +143,7 @@ impl Receipt {
             OutputFormat::Pgp => {}
             OutputFormat::Ssh => parts.push("format=ssh".to_string()),
             OutputFormat::Age => parts.push("format=age".to_string()),
+            OutputFormat::AgePq => parts.push("format=age-pq".to_string()),
         }
         if self.created != DEFAULT_CREATION_TIMESTAMP {
             parts.push(format!("created={}", self.created));
@@ -255,6 +257,7 @@ impl Receipt {
                 "format" => match value {
                     "ssh" => format = OutputFormat::Ssh,
                     "age" => format = OutputFormat::Age,
+                    "age-pq" => format = OutputFormat::AgePq,
                     other => anyhow::bail!("Unknown format value in receipt: '{}'", other),
                 },
                 "created" => {
@@ -276,11 +279,11 @@ impl Receipt {
         if format == OutputFormat::Pgp {
             crate::pgp::validate_timestamps(created, expires)?;
         }
-        if format == OutputFormat::Age {
+        if format.is_age() {
             // The age key exists only under hkdf, and an age identity has no
             // subkeys, capabilities or timestamps for a receipt to record.
             if algorithm != KeyAlgorithm::Hkdf {
-                anyhow::bail!("Invalid receipt: format=age requires the hkdf algorithm");
+                anyhow::bail!("Invalid receipt: age formats require the hkdf algorithm");
             }
             if auth_subkey
                 || sign_auth
@@ -289,7 +292,7 @@ impl Receipt {
                 || expires.is_some()
             {
                 anyhow::bail!(
-                    "Invalid receipt: format=age cannot be combined with subkey or timestamp options"
+                    "Invalid receipt: age formats cannot be combined with subkey or timestamp options"
                 );
             }
         }
@@ -357,7 +360,7 @@ impl Receipt {
         if self.rfc9106 {
             cmd.push_str(" -r");
         }
-        if self.pass_role == PassRole::NoPass && self.format != OutputFormat::Age {
+        if self.pass_role == PassRole::NoPass && !self.format.is_age() {
             // Without -n, a passphrase typed at the prompt would be mixed
             // into the derivation and produce a different key. age output
             // rejects -n (an age identity cannot be encrypted, so the
@@ -384,6 +387,7 @@ impl Receipt {
             OutputFormat::Pgp => cmd.push_str(" -o key.gpg"),
             OutputFormat::Ssh => cmd.push_str(" -f ssh -o key.ssh"),
             OutputFormat::Age => cmd.push_str(" -f age -o identity.txt"),
+            OutputFormat::AgePq => cmd.push_str(" -f age-pq -o identity.txt"),
         }
         cmd
     }
@@ -408,6 +412,7 @@ impl Receipt {
                 OutputFormat::Pgp => "PGP",
                 OutputFormat::Ssh => "SSH",
                 OutputFormat::Age => "age",
+                OutputFormat::AgePq => "age (post-quantum)",
             }
         ));
         if self.auth_subkey {
@@ -562,13 +567,29 @@ mod tests {
                 ..basic_receipt()
             },
         ] {
-            let encoded = Receipt {
-                format: OutputFormat::Age,
-                ..bad
+            for format in [OutputFormat::Age, OutputFormat::AgePq] {
+                let encoded = Receipt {
+                    format,
+                    ..bad.clone()
+                }
+                .encode();
+                assert!(Receipt::parse(&encoded).is_err(), "{encoded}");
             }
-            .encode();
-            assert!(Receipt::parse(&encoded).is_err(), "{encoded}");
         }
+    }
+
+    #[test]
+    fn test_roundtrip_age_pq() {
+        let original = Receipt {
+            format: OutputFormat::AgePq,
+            ..basic_receipt()
+        };
+        let encoded = original.encode();
+        assert!(encoded.contains(":format=age-pq:"), "{encoded}");
+        assert_eq!(Receipt::parse(&encoded).unwrap(), original);
+        assert!(original
+            .recovery_command()
+            .contains("-f age-pq -o identity.txt"));
     }
 
     #[test]

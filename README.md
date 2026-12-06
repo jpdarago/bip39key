@@ -32,6 +32,8 @@ It can generate either
 * An OpenPGP EdDSA signing key with Curve25519.
 * An OpenSSH key using EdDSA with Curve25519.
 * An [age](https://age-encryption.org) X25519 identity. See [age keys](#age-keys).
+* A post-quantum age identity (ML-KEM-768 + X25519). See
+  [Post-quantum age keys](#post-quantum-age-keys).
 
 In all cases the tool requires a User ID in [RFC 2822](https://datatracker.ietf.org/doc/html/rfc2822) format.
 
@@ -73,10 +75,15 @@ Options:
           Only output the sign key for PGP
 
   -f, --format <FORMAT>
-          Output format: PGP, SSH or age. age output requires --algorithm hkdf, uses its own X25519 key separate from the PGP subkeys, and is never passphrase protected
+          Output format: PGP, SSH, age or age-pq. age output requires --algorithm hkdf, uses its own X25519 key separate from the PGP subkeys, and is never passphrase protected. age-pq is the same but post-quantum (ML-KEM-768 + X25519) with its own key, and needs age 1.3+
+
+          Possible values:
+          - pgp
+          - ssh
+          - age
+          - age-pq: Post-quantum hybrid (ML-KEM-768 + X25519) age key, as `age-keygen -pq` makes
           
           [default: pgp]
-          [possible values: pgp, ssh, age]
 
   -a, --armor
           Output as armored
@@ -166,6 +173,35 @@ output is deterministic.
 The OpenPGP-only flags (`-a`, `-j`, `-b`, `-d`, `-y`, `--auth-subkey`) and `-n` are
 rejected with age output.
 
+### Post-quantum age keys
+
+`--format age-pq` writes a post-quantum hybrid age identity, the kind
+`age-keygen -pq` makes (age 1.3 or later). It combines ML-KEM-768 (FIPS 203)
+with X25519, as the X-Wing KEM: a file encrypted to it stays confidential
+unless *both* are broken, so it is never weaker than a classic age key, and it
+resists a future quantum computer decrypting files recorded today.
+
+```
+$ bip39key -u "User <user@email.com>" --algorithm hkdf -f age-pq -o key.txt
+$ bip39key -u "User <user@email.com>" --algorithm hkdf -f age-pq -k > recipient.txt
+$ age -R recipient.txt secret.txt > secret.txt.age
+$ age -d -i key.txt secret.txt.age
+```
+
+The identity is a 32-byte seed from its own HKDF info string
+(`bip39key-age-pq-v1`), so it is independent of both the classic age key and
+the OpenPGP keys from the same seed phrase. Everything above about `-f age`
+applies to it as well: it needs `--algorithm hkdf`, is written in plaintext,
+and rejects the OpenPGP-only flags and `-n`. The recipient (`age1pq1...`) is
+about 2000 characters long, which is why the example passes it in a file
+with `-R`. age cannot mix post-quantum and classic recipients in one file.
+
+Of the keys bip39key makes, only encryption keys are at risk from data
+recorded today and decrypted once quantum computers exist; signatures and SSH
+authentication can only be forged once such a computer exists. The seed phrase
+itself is safe either way: Argon2id and HKDF are not broken by quantum
+computers, and a broken key reveals neither the seed nor any other derived key.
+
 ## Recovery receipts
 
 A receipt is a self-contained HTML disaster-recovery document for a generated
@@ -227,11 +263,13 @@ cannot verify the result; compare the printed fingerprint yourself. User IDs
 must not contain `:` when a receipt is written, since the receipt string is
 colon-separated.
 
-Receipts work for all three key types. Each includes the public key: the
+Receipts work for every key type. Each includes the public key: the
 armored OpenPGP public key block, the `ssh-ed25519` line for an OpenSSH key,
 or the `age1...` recipient for an age key. It is the same text `-k` prints.
-An age key has no fingerprint, so its recipient is what recovery checks. An
-age key made without a passphrase is regenerated without one: `--from-receipt`
+An age key has no fingerprint, so its recipient is what recovery checks; for a
+post-quantum age key, whose recipient is about 2000 characters, the receipt
+records its SHA-256 instead and carries the full recipient as the public key.
+An age key made without a passphrase is regenerated without one: `--from-receipt`
 does not ask, and rejects `-p` and `-e`, since any passphrase would produce a
 different key.
 This makes the receipt enough on its own for a key you keep only as a
@@ -284,8 +322,8 @@ the seed and passphrase are combined:
   splits the output at a fixed offset into sign and encrypt keys.
 * **`hkdf`** (recommended for new keys) — Concatenates the seed and passphrase,
   applies Argon2id, then uses HKDF-Expand (RFC 5869) with distinct info strings
-  (`bip39key-sign-v1` and `bip39key-encrypt-v1`, plus `bip39key-age-v1` for age
-  output) to derive independent sign and encrypt keys. This provides proper domain separation between key types.
+  (`bip39key-sign-v1` and `bip39key-encrypt-v1`, plus `bip39key-age-v1` and
+  `bip39key-age-pq-v1` for age output) to derive independent sign and encrypt keys. This provides proper domain separation between key types.
 
 The passphrase is also used to encrypt the OpenPGP and SSH files themselves. If
 you want to keep that encryption but not use the passphrase as additional entropy,
