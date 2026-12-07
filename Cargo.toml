@@ -50,6 +50,6 @@ pgp = { version = "0.21", default-features = false }
 proptest = "1"
 # rPGP's signing API takes a rand 0.8 RNG, so this follows `pgp`, not the
 # latest rand.
-rand = "0.8"
+rand = "0.10"
 ssh-key = { version = "0.6", features = ["ed25519", "encryption"] }
 tempfile = "3"

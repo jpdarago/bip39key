@@ -303,7 +303,7 @@ dependencies = [
  "pgp",
  "proptest",
  "qrcode",
- "rand 0.8.8",
+ "rand 0.10.4",
  "rust-argon2",
  "sha1 0.11.0",
  "sha2 0.11.3",
