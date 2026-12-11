@@ -9,6 +9,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # A dev-dependency that must match the rand version rPGP (`pgp`) takes
+      # in its signing API, so it moves when `pgp` does, not on its own.
+      - dependency-name: "rand"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       # The RustCrypto crates share trait crates (digest, cipher), so a major
       # bump of one does not compile on its own: sha1, sha2 and cfb-mode each
