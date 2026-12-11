@@ -46,7 +46,7 @@ clap_mangen = "0.3"
 [dev-dependencies]
 age = "0.13"
 duct = "1"
-pgp = { version = "0.21", default-features = false }
+pgp = { version = "0.22", default-features = false }
 proptest = "1"
 # rPGP's signing API takes a rand 0.8 RNG, so this follows `pgp`, not the
 # latest rand.
