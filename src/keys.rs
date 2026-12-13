@@ -106,6 +106,10 @@ pub struct Keys {
     /// X25519 key for age output. Only derived with HKDF, under its own info
     /// string, so it is independent of the PGP encryption subkey.
     pub age_key: Option<EncryptKey>,
+    /// X-Wing (ML-KEM-768 + X25519) seed for post-quantum age output. This
+    /// 32-byte seed *is* the private key: X-Wing expands it with SHAKE256 into
+    /// both halves. Only derived with HKDF, under its own info string.
+    pub age_pq_seed: Option<[u8; 32]>,
     pub passphrase: Option<String>,
 }
 
@@ -150,6 +154,7 @@ pub struct KeySettings {
     pub generate_encrypt_key: bool,
     pub generate_auth_key: bool,
     pub generate_age_key: bool,
+    pub generate_age_pq_key: bool,
     pub use_rfc9106_settings: bool,
     pub use_authorization_for_sign_key: bool,
 }
@@ -177,6 +182,7 @@ impl Keys {
             },
             auth_key: None,
             age_key: None,
+            age_pq_seed: None,
             passphrase: settings.passphrase,
         })
     }
@@ -187,6 +193,7 @@ impl Keys {
     pub fn new_with_hkdf(settings: KeySettings) -> Result<Keys> {
         let generate_auth_key = settings.generate_auth_key;
         let generate_age_key = settings.generate_age_key;
+        let generate_age_pq_key = settings.generate_age_pq_key;
         let creation_timestamp_secs = settings.creation_timestamp_secs;
         let expiration_timestamp_secs = settings.expiration_timestamp_secs;
         let prk = if let Some(pass) = &settings.passphrase {
@@ -220,6 +227,10 @@ impl Keys {
                 creation_timestamp_secs,
                 expiration_timestamp_secs,
             )?);
+        }
+        if generate_age_pq_key {
+            let seed = hkdf_expand(&prk, b"bip39key-age-pq-v1", 32)?;
+            keys.age_pq_seed = Some(seed.try_into().expect("HKDF returned 32 bytes"));
         }
         Ok(keys)
     }

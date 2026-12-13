@@ -28,7 +28,7 @@ Expiration timestamp (as unix timestamp in seconds). If unset, the keys do not e
 Only output the sign key for PGP
 .TP
 \fB\-f\fR, \fB\-\-format\fR \fI<FORMAT>\fR [default: pgp]
-Output format: PGP, SSH or age. age output requires \-\-algorithm hkdf, uses its own X25519 key separate from the PGP subkeys, and is never passphrase protected
+Output format: PGP, SSH, age or age\-pq. age output requires \-\-algorithm hkdf, uses its own X25519 key separate from the PGP subkeys, and is never passphrase protected. age\-pq is the same but post\-quantum (ML\-KEM\-768 + X25519) with its own key, and needs age 1.3+
 .br
 
 .br
@@ -40,6 +40,8 @@ pgp
 ssh
 .IP \(bu 2
 age
+.IP \(bu 2
+age\-pq: Post\-quantum hybrid (ML\-KEM\-768 + X25519) age key, as `age\-keygen \-pq` makes
 .RE
 .TP
 \fB\-a\fR, \fB\-\-armor\fR

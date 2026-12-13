@@ -6,6 +6,16 @@ pub enum OutputFormat {
     Pgp,
     Ssh,
     Age,
+    /// Post-quantum hybrid (ML-KEM-768 + X25519) age key, as `age-keygen -pq` makes.
+    AgePq,
+}
+
+impl OutputFormat {
+    /// Either age format: a single encryption key with no subkeys, timestamps
+    /// or passphrase protection.
+    pub fn is_age(&self) -> bool {
+        matches!(self, OutputFormat::Age | OutputFormat::AgePq)
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, clap::ValueEnum, Debug)]
@@ -67,8 +77,9 @@ pub struct Args {
     #[clap(short, long)]
     pub just_signkey: bool,
 
-    /// Output format: PGP, SSH or age. age output requires --algorithm hkdf, uses its own
-    /// X25519 key separate from the PGP subkeys, and is never passphrase protected.
+    /// Output format: PGP, SSH, age or age-pq. age output requires --algorithm hkdf, uses its
+    /// own X25519 key separate from the PGP subkeys, and is never passphrase protected. age-pq
+    /// is the same but post-quantum (ML-KEM-768 + X25519) with its own key, and needs age 1.3+.
     #[clap(short, long, default_value = "pgp")]
     pub format: OutputFormat,
 

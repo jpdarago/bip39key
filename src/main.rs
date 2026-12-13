@@ -49,6 +49,13 @@ fn write_keys<W: std::io::Write>(
                 age::output_secret(keys, &mut writer)?;
             }
         }
+        OutputFormat::AgePq => {
+            if plan.public_key {
+                age::output_pq_public(keys, &mut writer)?;
+            } else {
+                age::output_pq_secret(keys, &mut writer)?;
+            }
+        }
     };
     Ok(())
 }
@@ -234,6 +241,7 @@ fn format_fingerprint(plan: &Plan, keys: &Keys) -> Result<String> {
             Ok(format!("SSH fingerprint: SHA256:{}", fp))
         }
         OutputFormat::Age => Ok(format!("age recipient: {}", age::recipient(keys)?)),
+        OutputFormat::AgePq => Ok(format!("age-pq recipient: {}", age::pq_fingerprint(keys)?)),
     }
 }
 
@@ -245,6 +253,7 @@ fn public_key_text(plan: &Plan, keys: &Keys) -> Result<String> {
         OutputFormat::Pgp => pgp::output_public_armored(keys, &mut writer)?,
         OutputFormat::Ssh => ssh::output_public_as_pem(keys, &mut writer)?,
         OutputFormat::Age => age::output_public(keys, &mut writer)?,
+        OutputFormat::AgePq => age::output_pq_public(keys, &mut writer)?,
     }
     let bytes = writer
         .into_inner()
@@ -302,6 +311,9 @@ fn verify_against_receipt(plan: &Plan, keys: &Keys, loaded: &LoadedReceipt) -> R
         // An age key has no fingerprint of its own; the recipient is its
         // public identity.
         OutputFormat::Age => age::recipient(keys)?,
+        // The post-quantum recipient is about 2000 characters, so the receipt
+        // keeps its hash; the full recipient is the receipt's public key.
+        OutputFormat::AgePq => age::pq_fingerprint(keys)?,
     };
     if &actual != expected {
         bail!(
@@ -384,6 +396,10 @@ fn write_receipt(plan: &Plan, keys: &Keys, path: &str, has_passphrase: bool) -> 
         OutputFormat::Age => {
             let recipient = age::recipient(keys)?;
             (recipient.clone(), recipient, vec![])
+        }
+        OutputFormat::AgePq => {
+            let fp = age::pq_fingerprint(keys)?;
+            (fp.clone(), fp, vec![])
         }
     };
     let html = html_receipt::generate_html(&html_receipt::HtmlReceiptData {

@@ -213,6 +213,7 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
         OutputFormat::Pgp => "Save this block to a file and run <code>gpg --import</code> on it to encrypt to this key or verify its signatures.",
         OutputFormat::Ssh => "Add this line to <code>authorized_keys</code> on the machines this key should open.",
         OutputFormat::Age => "Encrypt to this key with <code>age -r</code> followed by this recipient.",
+        OutputFormat::AgePq => "Encrypt to this key with <code>age -r</code> followed by this recipient (age 1.3 or later).",
     };
 
     let version = env!("CARGO_PKG_VERSION");
@@ -248,8 +249,12 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
 
     let key_structure = if receipt.format == OutputFormat::Ssh {
         "Ed25519 SSH key".to_string()
-    } else if receipt.format == OutputFormat::Age {
-        "X25519 age identity".to_string()
+    } else if receipt.format.is_age() {
+        if receipt.format == OutputFormat::AgePq {
+            "ML-KEM-768 + X25519 post-quantum age identity".to_string()
+        } else {
+            "X25519 age identity".to_string()
+        }
     } else {
         let mut parts = vec![if receipt.sign_auth {
             "Sign + Certify + Auth primary key"
@@ -269,6 +274,7 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
         OutputFormat::Pgp => "PGP Key Fingerprint",
         OutputFormat::Ssh => "SSH Key Fingerprint",
         OutputFormat::Age => "age Recipient",
+        OutputFormat::AgePq => "age Recipient SHA-256",
     };
 
     let needs_passphrase = matches!(receipt.pass_role, PassRole::WithPass);
@@ -279,7 +285,7 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
     };
     let passphrase_step = if needs_passphrase {
         "<li>Enter your passphrase when prompted.</li>"
-    } else if receipt.format == OutputFormat::Age {
+    } else if receipt.format.is_age() {
         // --from-receipt does not ask: an age identity cannot be encrypted,
         // so a passphrase could only change the key.
         "<li>You will not be asked for a passphrase: this key was made without one.</li>"
@@ -289,13 +295,15 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
     let from_receipt_command = match receipt.format {
         OutputFormat::Pgp => "bip39key --from-receipt receipt.html -o key.gpg",
         OutputFormat::Ssh => "bip39key --from-receipt receipt.html -o key.ssh",
-        OutputFormat::Age => "bip39key --from-receipt receipt.html -o identity.txt",
+        OutputFormat::Age | OutputFormat::AgePq => {
+            "bip39key --from-receipt receipt.html -o identity.txt"
+        }
     };
 
     let recovery_command = html_escape(&receipt.recovery_command());
     // The manual command cannot pass -n for an age key, so the prompt has to
     // be left empty by hand.
-    let manual_note = if receipt.format == OutputFormat::Age && !needs_passphrase {
+    let manual_note = if receipt.format.is_age() && !needs_passphrase {
         " If it asks for a password, leave it empty: any passphrase would produce a different key."
     } else {
         ""
@@ -303,7 +311,7 @@ pub fn generate_html(data: &HtmlReceiptData) -> Result<String> {
     let import_step = match receipt.format {
         OutputFormat::Pgp => "<li>Import the key: <code>gpg --import key.gpg</code></li>",
         OutputFormat::Ssh => "<li>Install the key: <code>cp key.ssh ~/.ssh/id_ed25519</code> and set permissions to 0600.</li>",
-        OutputFormat::Age => "<li>Decrypt with the identity: <code>age -d -i identity.txt FILE.age</code>. The identity file is not encrypted.</li>",
+        OutputFormat::Age | OutputFormat::AgePq => "<li>Decrypt with the identity: <code>age -d -i identity.txt FILE.age</code>. The identity file is not encrypted.</li>",
     };
 
     let build_section = build_instructions(commit);

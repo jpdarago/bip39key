@@ -181,9 +181,28 @@ jobs:
       # integration tests check age output against the real age binaries.
       # tmux renders the interactive seed prompt for the test that checks no
       # seed word is left on screen.
-      - name: Install age and tmux (Linux)
+      - name: Install tmux (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y age tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      # The -f age-pq tests need age 1.3 or later, which added post-quantum
+      # keys. Ubuntu 24.04's apt package is older: it takes an age1pq1...
+      # recipient for a plugin and fails looking for age-plugin-pq. go install
+      # checks the module against the Go checksum database, so the version
+      # pin is the only thing to keep up to date.
+      - name: Install Go (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install age 1.3.1 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          go install filippo.io/age/cmd/...@v1.3.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/age" --version
 
       - name: Install age (macOS)
         if: runner.os == 'macOS'

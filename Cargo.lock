@@ -311,6 +311,7 @@ dependencies = [
  "strsim",
  "tempfile",
  "tiny-bip39",
+ "x-wing",
  "x25519-dalek 3.0.0",
 ]
 

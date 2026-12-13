@@ -3,7 +3,7 @@
 //!
 //! - OpenPGP: rPGP (the `pgp` crate)
 //! - OpenSSH: RustCrypto's `ssh-key`
-//! - age: the reference Rust `age` crate
+//! - age: the reference Rust `age` crate, for classic and post-quantum keys
 //!
 //! Each case builds `Keys` directly from random bytes, skipping Argon2id, so a
 //! case costs milliseconds rather than seconds (see the testing layers in
@@ -113,6 +113,7 @@ fn build_keys(input: &KeyInput, passphrase: Option<&str>) -> Keys {
             .auth
             .map(|bytes| AuthKey::new(&bytes, input.created, input.expires).unwrap()),
         age_key: None,
+        age_pq_seed: None,
         passphrase: passphrase.map(String::from),
     }
 }
@@ -343,6 +344,7 @@ proptest! {
             encrypt_key: None,
             auth_key: None,
             age_key: Some(EncryptKey::new(&secret, DEFAULT_CREATION_TIMESTAMP, None).unwrap()),
+            age_pq_seed: None,
             passphrase: None,
         };
 
@@ -373,6 +375,47 @@ proptest! {
         prop_assert_eq!(entries.len(), 1);
 
         // Encrypt to the printed recipient, decrypt with the identity.
+        let plaintext = b"bip39key differential message";
+        let ciphertext = age::encrypt(&recipient, plaintext).unwrap();
+        prop_assert_eq!(age::decrypt(&identity, &ciphertext).unwrap(), plaintext);
+    }
+}
+
+proptest! {
+    #[test]
+    fn age_pq_keys_work_in_the_age_crate(seed in any::<[u8; 32]>()) {
+        let keys = Keys {
+            user_id: UserId { user_id: String::new() },
+            sign_key: SignKey::new(&[1; 32], DEFAULT_CREATION_TIMESTAMP, None, false).unwrap(),
+            encrypt_key: None,
+            auth_key: None,
+            age_key: None,
+            age_pq_seed: Some(seed),
+            passphrase: None,
+        };
+
+        let file = String::from_utf8(render(|w| bage::output_pq_secret(&keys, w))).unwrap();
+        let recipient_line =
+            String::from_utf8(render(|w| bage::output_pq_public(&keys, w))).unwrap();
+
+        // The identity line parses as a post-quantum identity, and its public
+        // half is the recipient bip39key prints and the one in the header.
+        let identity_line = file.lines().last().unwrap();
+        let identity = age::pq::Identity::from_str(identity_line)
+            .expect("age rejected the identity");
+        let recipient = age::pq::Recipient::from_str(recipient_line.trim())
+            .expect("age rejected the recipient");
+        prop_assert_eq!(identity.to_public().to_string(), recipient.to_string());
+        prop_assert_eq!(recipient.to_string(), recipient_line.trim());
+        let header = format!("# public key: {}\n", recipient);
+        prop_assert!(file.starts_with(&header));
+
+        let entries = age::IdentityFile::from_buffer(file.as_bytes())
+            .expect("age rejected the identity file")
+            .into_identities()
+            .unwrap();
+        prop_assert_eq!(entries.len(), 1);
+
         let plaintext = b"bip39key differential message";
         let ciphertext = age::encrypt(&recipient, plaintext).unwrap();
         prop_assert_eq!(age::decrypt(&identity, &ciphertext).unwrap(), plaintext);
