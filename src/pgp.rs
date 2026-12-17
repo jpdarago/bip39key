@@ -636,9 +636,10 @@ pub fn validate_timestamps(created: i64, expires: Option<i64>) -> Result<()> {
         );
     }
     if let Some(expires) = expires {
-        if expires < created {
+        // A zero validity interval means the key never expires.
+        if expires <= created {
             anyhow::bail!(
-                "Expiration timestamp {} is before creation timestamp {}",
+                "Expiration timestamp {} must be later than creation timestamp {}",
                 expires,
                 created
             );
@@ -807,6 +808,7 @@ mod tests {
         assert!(validate_timestamps(-1, None).is_err());
         assert!(validate_timestamps(u32::MAX as i64 + 1, None).is_err());
         assert!(validate_timestamps(200, Some(100)).is_err());
+        assert!(validate_timestamps(200, Some(200)).is_err());
         assert!(validate_timestamps(0, Some(u32::MAX as i64 + 1)).is_err());
     }
 }

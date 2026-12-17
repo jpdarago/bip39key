@@ -9,7 +9,7 @@ use clap::Parser;
 use inquire::Text;
 use std::io::BufWriter;
 use std::io::IsTerminal;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 // Everything in this file carries out a Plan. Decisions about flags and the
@@ -50,6 +50,7 @@ fn write_keys<W: std::io::Write>(
             }
         }
     };
+    writer.flush().context("Could not flush key output")?;
     Ok(())
 }
 
@@ -72,6 +73,7 @@ fn get_passphrase(plan: &Plan) -> Result<Option<String>> {
              Provide it with -p/--passphrase or -e/--pinentry."
         );
     }
+    plan.validate_output_passphrase(pass.as_deref())?;
     Ok(pass)
 }
 
@@ -82,7 +84,9 @@ fn get_seed(plan: &Plan) -> Result<Vec<u8>> {
             phrase = std::fs::read_to_string(input_filename)
                 .with_context(|| format!("Could not read seed phrase from {input_filename}"))?;
         }
-        SeedSource::Prompt => return seed::from_prompt(&plan.seed_format),
+        SeedSource::Prompt => {
+            return seed::from_prompt_with_policy(&plan.seed_format, plan.allow_short_electrum)
+        }
         SeedSource::Stdin => {
             std::io::stdin().read_to_string(&mut phrase)?;
         }
@@ -95,7 +99,11 @@ fn get_seed(plan: &Plan) -> Result<Vec<u8>> {
         stripped.push_str(word);
         stripped.push(' ');
     }
-    seed::decode_phrase(&plan.seed_format, stripped.trim())
+    seed::decode_with_policy(
+        &plan.seed_format,
+        stripped.trim(),
+        plan.allow_short_electrum,
+    )
 }
 
 fn output_keys_to_stdout(plan: &Plan, keys: &Keys) -> Result<()> {
@@ -107,32 +115,44 @@ fn output_keys_to_stdout(plan: &Plan, keys: &Keys) -> Result<()> {
     )
 }
 
-/// Restrict the OpenOptions mode for files created for key output:
-/// 0600 for secret keys, 0644 for public keys.
-#[cfg(unix)]
-fn set_creation_permissions(opts: &mut std::fs::OpenOptions, public_key: bool) {
-    use std::os::unix::fs::OpenOptionsExt;
-    // Secret key files must not be readable by other users.
-    opts.mode(if public_key { 0o644 } else { 0o600 });
-}
-
-#[cfg(not(unix))]
-fn set_creation_permissions(_opts: &mut std::fs::OpenOptions, _public_key: bool) {}
-
-/// Tighten permissions on an already-open output file. The creation mode
-/// only applies to newly created files; pre-existing files keep their old
-/// mode across truncation, so secret key output must be chmod'ed too.
-#[cfg(unix)]
-fn set_permissions(output: &std::fs::File, public_key: bool) -> Result<()> {
-    if !public_key {
+/// Commit regular files only after encoding and flushing succeed. Keep the
+/// temporary file in the destination directory so replacement is atomic.
+fn write_output(
+    path: &str,
+    public: bool,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<()> {
+    let dest = resolve(path);
+    let metadata = match dest.metadata() {
+        Ok(meta) if !meta.is_file() => {
+            // Devices and pipes cannot be replaced by a regular file.
+            let mut file = std::fs::OpenOptions::new().write(true).open(&dest)?;
+            if file.metadata()?.is_file() {
+                bail!("Output type changed while opening {path}");
+            }
+            return write(&mut file);
+        }
+        Ok(meta) if meta.permissions().readonly() => bail!("{path} is read-only"),
+        Ok(meta) => Some(meta),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::PermissionsExt;
-        output.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        // Never broaden access to an existing public key or receipt.
+        let mode = if public {
+            metadata.map_or(0o644, |m| m.permissions().mode() & 0o644)
+        } else {
+            0o600
+        };
+        builder.permissions(std::fs::Permissions::from_mode(mode));
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_permissions(_output: &std::fs::File, _public_key: bool) -> Result<()> {
+    let mut tmp = builder.tempfile_in(dest.parent().context("Missing output directory")?)?;
+    write(tmp.as_file_mut())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dest).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -154,13 +174,19 @@ fn resolve(path: &str) -> PathBuf {
     }
 }
 
+/// Canonical paths catch aliases of new files. Existing regular files may
+/// also be hard links. Avoid opening pipes or devices to compare identities.
+fn same_output(a: &Path, b: &Path) -> Result<bool> {
+    Ok(a == b || (a.is_file() && b.is_file() && same_file::is_same_file(a, b)?))
+}
+
 /// Refuse to write `output` over a file this run reads, or over its other
 /// output. plan.rs rejects the same path spelled the same way; this catches
 /// other spellings (./seed.txt, symlinks) and a filename typed at the prompt.
 fn ensure_distinct_output(plan: &Plan, output: &str, other_output: Option<&str>) -> Result<()> {
     let resolved = resolve(output);
     for input in &plan.input_files {
-        if resolve(input) == resolved {
+        if same_output(&resolved, &resolve(input))? {
             bail!(
                 "Output file {} is also read by this run ({}): writing it would overwrite the seed phrase or the receipt.",
                 output,
@@ -169,7 +195,7 @@ fn ensure_distinct_output(plan: &Plan, output: &str, other_output: Option<&str>)
         }
     }
     if let Some(other) = other_output {
-        if resolve(other) == resolved {
+        if same_output(&resolved, &resolve(other))? {
             bail!(
                 "The key and the receipt would be written to the same file ({}).",
                 output
@@ -191,20 +217,10 @@ fn output_keys(plan: &Plan, keys: &Keys) -> Result<()> {
         OutputTarget::Stdout | OutputTarget::Ask => return output_keys_to_stdout(plan, keys),
     };
     ensure_distinct_output(plan, &filename, plan.receipt_output.as_deref())?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    set_creation_permissions(&mut opts, plan.public_key);
-    let output = match opts.open(&filename) {
-        Ok(output) => output,
-        Err(err) => bail!("Cannot open output file {}: {}", filename, err),
-    };
-    set_permissions(&output, plan.public_key)?;
-    write_keys(
-        plan,
-        keys,
-        BufWriter::new(output),
-        /*output_as_text=*/ plan.text_to_file,
-    )
+    write_output(&filename, plan.public_key, |output| {
+        write_keys(plan, keys, BufWriter::new(output), plan.text_to_file)
+    })
+    .with_context(|| format!("Cannot write key to {filename}"))
 }
 
 /// Group a raw PGP fingerprint as GPG displays it: blocks of 4 hex chars
@@ -281,6 +297,9 @@ fn load_receipt(path: &str) -> Result<LoadedReceipt> {
         receipt::Receipt::parse(&content)?;
     }
     let parsed = html_receipt::parse_html_receipt(&content)?;
+    if parsed.fingerprint.as_deref().is_none_or(str::is_empty) {
+        bail!("HTML receipt is missing its fingerprint. The receipt is damaged or was altered.");
+    }
     Ok(LoadedReceipt {
         receipt: receipt::Receipt::parse(&parsed.receipt_string)?,
         fingerprint: parsed.fingerprint,
@@ -394,7 +413,8 @@ fn write_receipt(plan: &Plan, keys: &Keys, path: &str, has_passphrase: bool) -> 
         subkey_fingerprints,
         public_key: public_key_text(plan, keys)?,
     })?;
-    std::fs::write(path, html).with_context(|| format!("Cannot write receipt to {}", path))?;
+    write_output(path, true, |file| Ok(file.write_all(html.as_bytes())?))
+        .with_context(|| format!("Cannot write receipt to {}", path))?;
     console_logln!("Receipt: {}", receipt_string);
     console_logln!("Receipt written to {}", path);
     Ok(())
@@ -470,4 +490,23 @@ fn main() -> Result<()> {
         write_receipt(&plan, &keys, receipt_path, pass.is_some())?;
     }
     output_keys(&plan, &keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_write_keeps_original_file_and_removes_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::fs::write(&key, b"original").unwrap();
+        let result = write_output(key.to_str().unwrap(), false, |file| {
+            file.write_all(b"partial")?;
+            bail!("encoding failed")
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(key).unwrap(), b"original");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
 }

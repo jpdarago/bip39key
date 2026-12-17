@@ -94,6 +94,10 @@ pub struct Args {
     #[clap(short, long, default_value = "bip39")]
     pub seed_format: SeedFormat,
 
+    /// Recover a legacy Electrum key made with fewer than 12 words. Unsafe for new keys.
+    #[clap(long)]
+    pub allow_short_electrum: bool,
+
     /// DEPRECATED: Use concatenation method. Equivalent to --algorithm concat.
     #[clap(short = 'c', long, hide = true)]
     pub use_concatenation: bool,

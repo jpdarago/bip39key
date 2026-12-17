@@ -124,7 +124,6 @@ fn put_ssh_key_without_passphrase(keys: &Keys, cursor: &mut ByteCursor) -> Resul
 pub fn output_secret_as_pem<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
     // See https://cvsweb.openbsd.org/src/usr.bin/ssh/PROTOCOL.key?annotate=HEAD
     // for a detail of the contents of an OpenSSH private key.
-    out.write_all(b"-----BEGIN OPENSSH PRIVATE KEY-----\n")?;
     let mut cursor = ByteCursor::new(Vec::with_capacity(1024));
     cursor.write_all(b"openssh-key-v1\x00")?;
     if let Some(passphrase) = &keys.passphrase {
@@ -132,7 +131,8 @@ pub fn output_secret_as_pem<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<
     } else {
         put_ssh_key_without_passphrase(keys, &mut cursor)?;
     }
-    // Output as base64 encoded.
+    // Emit the header only after encryption has succeeded.
+    out.write_all(b"-----BEGIN OPENSSH PRIVATE KEY-----\n")?;
     out.write_all(crate::wrap::fixed_width(&BASE64.encode(cursor.get_mut()), 70).as_bytes())?;
     out.write_all(b"\n-----END OPENSSH PRIVATE KEY-----\n")?;
     Ok(())
@@ -150,6 +150,9 @@ pub fn key_fingerprint(keys: &Keys) -> Result<String> {
 }
 
 pub fn output_public_as_pem<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
+    if keys.user_id.user_id.chars().any(char::is_control) {
+        anyhow::bail!("SSH comments must not contain control characters");
+    }
     let mut cursor = ByteCursor::new(Vec::with_capacity(1024));
     put_string("ssh-ed25519", &mut cursor)?;
     put_bytes(&keys.sign_key.public_key, &mut cursor)?;

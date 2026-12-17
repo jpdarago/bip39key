@@ -104,6 +104,20 @@ fn validate(input: &str) -> std::result::Result<Validation, CustomUserError> {
 }
 
 pub fn decode_phrase(seed_format: &SeedFormat, phrase: &str) -> Result<Vec<u8>> {
+    decode_with_policy(seed_format, phrase, false)
+}
+
+pub fn decode_with_policy(
+    seed_format: &SeedFormat,
+    phrase: &str,
+    allow_short_electrum: bool,
+) -> Result<Vec<u8>> {
+    if *seed_format == SeedFormat::Electrum
+        && !allow_short_electrum
+        && phrase.split_whitespace().count() < 12
+    {
+        bail!("Electrum seeds require at least 12 words. Use --allow-short-electrum only to recover a legacy key.");
+    }
     for (i, word) in phrase.split(" ").enumerate() {
         if let Some(closest) = check_word_is_valid(word) {
             bail!(
@@ -173,6 +187,13 @@ fn mask_answer(answer: &str) -> String {
 }
 
 pub fn from_prompt(seed_format: &SeedFormat) -> Result<Vec<u8>> {
+    from_prompt_with_policy(seed_format, false)
+}
+
+pub fn from_prompt_with_policy(
+    seed_format: &SeedFormat,
+    allow_short_electrum: bool,
+) -> Result<Vec<u8>> {
     console_logln!("Please input a seed phrase in {} format.", seed_format);
     console_logln!(
         "Enter one or more words per line ({} words maximum). \
@@ -193,7 +214,7 @@ pub fn from_prompt(seed_format: &SeedFormat) -> Result<Vec<u8>> {
                 .prompt()?;
             Ok(input)
         })?;
-        match decode_phrase(seed_format, &words.join(" ")) {
+        match decode_with_policy(seed_format, &words.join(" "), allow_short_electrum) {
             Ok(phrase) => {
                 return Ok(phrase);
             }
@@ -221,6 +242,18 @@ mod tests {
     // so anything collect_words is meant to accept must also pass validation.
     // Previously an empty line (the only way to finish a seed shorter than 24
     // words) and a pasted multi-word line were both rejected here.
+
+    #[test]
+    fn short_electrum_requires_explicit_recovery() {
+        // This single word passes the Electrum version check.
+        assert!(is_valid_electrum_phrase("best"));
+        assert!(decode_phrase(&SeedFormat::Electrum, "best").is_err());
+        assert_eq!(
+            decode_with_policy(&SeedFormat::Electrum, "best", true).unwrap(),
+            electrum_seed("best")
+        );
+        assert!(decode_with_policy(&SeedFormat::Electrum, "abandon", true).is_err());
+    }
 
     #[test]
     fn test_mask_answer_never_shows_a_word() {

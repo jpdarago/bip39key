@@ -305,6 +305,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rust-argon2",
+ "same-file",
  "sha1 0.11.0",
  "sha2 0.11.3",
  "ssh-key",

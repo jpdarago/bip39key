@@ -51,6 +51,7 @@ hkdf\:"Argon2id of concatenated seed and passphrase, then HKDF-Expand with domai
 '--public-key[Output the public key]' \
 '-e[Request passphrase with pinentry. See README.md for details]' \
 '--pinentry[Request passphrase with pinentry. See README.md for details]' \
+'--allow-short-electrum[Recover a legacy Electrum key made with fewer than 12 words. Unsafe for new keys]' \
 '-c[DEPRECATED\: Use concatenation method. Equivalent to --algorithm concat]' \
 '--use-concatenation[DEPRECATED\: Use concatenation method. Equivalent to --algorithm concat]' \
 '-r[Use RFC 9106 settings for Argon2id]' \
