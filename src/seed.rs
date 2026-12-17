@@ -6,9 +6,9 @@ use bip39::{Language, Mnemonic};
 use hmac::{KeyInit, Mac};
 use inquire::validator::Validation;
 use inquire::{CustomUserError, Text};
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::sync::OnceLock;
-use strsim::levenshtein;
+use zeroize::Zeroizing;
 
 type HmacSha512 = hmac::Hmac<sha2::Sha512>;
 
@@ -21,9 +21,9 @@ type HmacSha512 = hmac::Hmac<sha2::Sha512>;
 const ELECTRUM_SALT: [u8; 6] = [0x7a, 0x57, 0x9c, 0xb6, 0xbb, 0xa6];
 
 fn electrum_seed(phrase: &str) -> Vec<u8> {
-    let mut seed = [0u8; 32];
+    let mut seed = vec![0u8; 32];
     pbkdf2::pbkdf2_hmac::<sha2::Sha512>(phrase.as_bytes(), &ELECTRUM_SALT, 2048, &mut seed);
-    seed.to_vec()
+    seed
 }
 
 fn is_valid_electrum_phrase(phrase: &str) -> bool {
@@ -36,69 +36,55 @@ fn is_valid_electrum_phrase(phrase: &str) -> bool {
 const DEFAULT_ENGLISH_WORDLIST: &str = include_str!("../resources/bip39.txt");
 
 fn wordlist() -> Result<Vec<String>> {
-    let mut words: Vec<String> = Vec::new();
-    match std::env::var("WORDLIST_BIP39") {
-        Ok(path) => {
-            let wordfile = std::fs::File::open(path)?;
-            for line in std::io::BufReader::new(wordfile).lines() {
-                words.push(line?.trim().to_string());
-            }
-        }
-        Err(_) => {
-            for line in DEFAULT_ENGLISH_WORDLIST.lines() {
-                words.push(line.trim().to_string());
-            }
-        }
+    let contents = match std::env::var_os("WORDLIST_BIP39") {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => DEFAULT_ENGLISH_WORDLIST.to_owned(),
+    };
+    let mut words: Vec<_> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        bail!("wordlist contains no words");
     }
-    words.sort();
+    words.sort_unstable();
     Ok(words)
 }
 
-fn get_wordlist() -> &'static Vec<String> {
-    static WORDLIST: OnceLock<Vec<String>> = OnceLock::new();
-    WORDLIST.get_or_init(|| wordlist().expect("Failed to read wordlist"))
+fn get_wordlist() -> Result<&'static [String]> {
+    static WORDLIST: OnceLock<Result<Vec<String>>> = OnceLock::new();
+    WORDLIST
+        .get_or_init(wordlist)
+        .as_deref()
+        .map_err(|err| anyhow::anyhow!("Cannot load BIP39 wordlist: {err}"))
 }
 
-fn suggest(
-    input: &str,
-) -> std::result::Result<Vec<std::string::String>, Box<dyn std::error::Error + Send + Sync + 'static>>
-{
-    Ok(get_wordlist()
+fn suggest(input: &str) -> std::result::Result<Vec<String>, CustomUserError> {
+    Ok(get_wordlist()?
         .iter()
         .filter(|s| s.to_lowercase().starts_with(input))
-        .map(String::from)
+        .cloned()
         .collect())
 }
 
-fn check_word_is_valid(input: &str) -> Option<String> {
-    if get_wordlist()
-        .binary_search_by(|s| s.as_str().cmp(input))
-        .is_err()
-    {
-        let closest = get_wordlist()
-            .iter()
-            .min_by_key(|word| levenshtein(word, input))
-            .unwrap();
-        Some(closest.to_string())
-    } else {
-        None
-    }
+// Neither the invalid word nor a close match belongs in logs or scrollback.
+fn invalid_word<'a>(words: impl Iterator<Item = &'a str>) -> Result<Option<usize>> {
+    let dictionary = get_wordlist()?;
+    Ok(words.enumerate().find_map(|(i, word)| {
+        dictionary
+            .binary_search_by(|s| s.as_str().cmp(word))
+            .is_err()
+            .then_some(i + 1)
+    }))
 }
 
-/// Validate one line of prompt input. A line may hold several words (a paste)
-/// or none at all (an empty line ends collection; see `collect_words`), so
-/// each word is checked on its own and an empty line is valid.
 fn validate(input: &str) -> std::result::Result<Validation, CustomUserError> {
-    for word in input.split_whitespace() {
-        if let Some(closest) = check_word_is_valid(word) {
-            return Ok(Validation::Invalid(
-                format!(
-                    "Word {} is not in the dictionary, maybe you meant {}?",
-                    word, closest
-                )
-                .into(),
-            ));
-        }
+    if let Some(index) = invalid_word(input.split_whitespace())? {
+        return Ok(Validation::Invalid(
+            format!("Word {index} on this line is not in the dictionary").into(),
+        ));
     }
     Ok(Validation::Valid)
 }
@@ -118,15 +104,8 @@ pub fn decode_with_policy(
     {
         bail!("Electrum seeds require at least 12 words. Use --allow-short-electrum only to recover a legacy key.");
     }
-    for (i, word) in phrase.split(" ").enumerate() {
-        if let Some(closest) = check_word_is_valid(word) {
-            bail!(
-                "Word {} ({}) in the phrase is invalid, maybe you meant `{}`?",
-                i + 1,
-                word,
-                closest
-            );
-        }
+    if let Some(index) = invalid_word(phrase.split(' '))? {
+        bail!("Word {index} in the phrase is not in the dictionary");
     }
 
     match seed_format {
@@ -157,13 +136,13 @@ const MAX_SEED_WORDS: usize = 24;
 /// Collection stops on an empty input (after at least one word) or once
 /// MAX_SEED_WORDS words have been entered. May return more than
 /// MAX_SEED_WORDS if a paste overshoots; `decode_phrase` rejects that.
-fn collect_words<F>(mut read_input: F) -> Result<Vec<String>>
+fn collect_words<F>(mut read_input: F) -> Result<Zeroizing<Vec<String>>>
 where
     F: FnMut(usize) -> Result<String>,
 {
-    let mut words: Vec<String> = Vec::new();
+    let mut words = Zeroizing::new(Vec::new());
     while words.len() < MAX_SEED_WORDS {
-        let input = read_input(words.len() + 1)?;
+        let input = Zeroizing::new(read_input(words.len() + 1)?);
         if input.trim().is_empty() {
             if words.is_empty() {
                 continue;
@@ -194,6 +173,7 @@ pub fn from_prompt_with_policy(
     seed_format: &SeedFormat,
     allow_short_electrum: bool,
 ) -> Result<Vec<u8>> {
+    get_wordlist()?; // Fail before collecting any secret input.
     console_logln!("Please input a seed phrase in {} format.", seed_format);
     console_logln!(
         "Enter one or more words per line ({} words maximum). \
@@ -214,7 +194,8 @@ pub fn from_prompt_with_policy(
                 .prompt()?;
             Ok(input)
         })?;
-        match decode_with_policy(seed_format, &words.join(" "), allow_short_electrum) {
+        let phrase = Zeroizing::new(words.join(" "));
+        match decode_with_policy(seed_format, &phrase, allow_short_electrum) {
             Ok(phrase) => {
                 return Ok(phrase);
             }
@@ -278,14 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_names_the_bad_word_in_a_paste() {
+    fn invalid_word_reports_only_its_position() {
         let result = validate("abandon fatigeu ability").unwrap();
         let Validation::Invalid(message) = result else {
             panic!("a misspelled word must be rejected");
         };
         let message = format!("{message:?}");
-        assert!(message.contains("Word fatigeu "), "{message}");
-        assert!(message.contains("fatigue"), "{message}");
+        let err = decode_phrase(&SeedFormat::Bip39, "abandon fatigeu ability").unwrap_err();
+        for diagnostic in [message, err.to_string()] {
+            assert!(diagnostic.contains("Word 2"));
+            assert!(!diagnostic.contains("fatigeu"));
+            assert!(!diagnostic.contains("fatigue"));
+        }
     }
 
     #[test]
@@ -298,7 +283,7 @@ mod tests {
             );
         }
         let words = collect_words(scripted(&lines)).unwrap();
-        assert_eq!(words, ["abandon", "ability", "able"]);
+        assert_eq!(words.as_slice(), ["abandon", "ability", "able"]);
     }
 
     #[test]
@@ -312,7 +297,7 @@ mod tests {
     #[test]
     fn test_collect_stops_on_empty_input() {
         let words = collect_words(scripted(&["abandon", "ability", ""])).unwrap();
-        assert_eq!(words, ["abandon", "ability"]);
+        assert_eq!(words.as_slice(), ["abandon", "ability"]);
     }
 
     #[test]

@@ -376,6 +376,30 @@ fn test_ssh_hkdf() {
 }
 
 #[test]
+fn broken_wordlist_returns_an_error_without_echoing_secrets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("words");
+    for contents in [None, Some(" \n\t\n")] {
+        if let Some(text) = contents {
+            fs::write(&path, text).unwrap();
+        }
+        let result = cmd(env!("CARGO_BIN_EXE_bip39key"), ["-u", REALNAME])
+            .env("WORDLIST_BIP39", &path)
+            .stdin_bytes(BIP39.join(" ").into_bytes())
+            .stdout_capture()
+            .stderr_capture()
+            .unchecked()
+            .run()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(err.contains("Cannot load BIP39 wordlist"));
+        assert!(!err.contains("abandon"));
+    }
+}
+
+#[test]
 fn test_bad_bip39() {
     let result = run_bip39key(&["foobarbaz"], &userid(), &["-f", "ssh"]);
     assert!(result.is_err(), "Expected failure for invalid BIP39 word");

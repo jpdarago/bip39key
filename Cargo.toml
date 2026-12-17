@@ -36,14 +36,16 @@ sha1 = "0.11"
 sha2 = "0.11"
 same-file = "1"
 tempfile = "3"
-strsim = "0.11.1"
 tiny-bip39 = "2"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = "1"
 
 [build-dependencies]
 clap = { version = "4.4.11", features = ["derive"] }
 clap_complete = "4"
 clap_mangen = "0.3"
+# build.rs includes cli.rs, including the passphrase cleanup code.
+zeroize = "1"
 
 [dev-dependencies]
 age = "0.13"

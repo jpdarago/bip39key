@@ -11,6 +11,7 @@ use std::io::BufWriter;
 use std::io::IsTerminal;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use zeroize::{Zeroize, Zeroizing};
 
 // Everything in this file carries out a Plan. Decisions about flags and the
 // terminal belong in plan.rs, where they are tested for every combination.
@@ -18,9 +19,16 @@ use std::path::{Path, PathBuf};
 fn write_keys<W: std::io::Write>(
     plan: &Plan,
     keys: &Keys,
-    mut writer: BufWriter<W>,
+    output: W,
     output_as_text: bool,
 ) -> Result<()> {
+    // Private encoders own zeroizing packet buffers. Avoid copying them into
+    // another allocation that BufWriter would release without clearing.
+    let mut writer = if plan.public_key {
+        BufWriter::new(output)
+    } else {
+        BufWriter::with_capacity(0, output)
+    };
     match plan.format {
         OutputFormat::Pgp => {
             if plan.public_key {
@@ -54,10 +62,10 @@ fn write_keys<W: std::io::Write>(
     Ok(())
 }
 
-fn get_passphrase(plan: &Plan) -> Result<Option<String>> {
-    let pass = match &plan.passphrase_source {
+fn get_passphrase(plan: &mut Plan) -> Result<Zeroizing<Option<String>>> {
+    let pass = Zeroizing::new(match &mut plan.passphrase_source {
         PassphraseSource::Pinentry => Some(passphrase::from_pinentry()?),
-        PassphraseSource::Flag(pass) => Some(pass.clone()),
+        PassphraseSource::Flag(pass) => Some(std::mem::take(pass)),
         PassphraseSource::Prompt => {
             let passphrase = passphrase::from_interactive_prompt(plan.confirm_passphrase)?;
             // An empty answer normally means "no passphrase". When the receipt
@@ -66,7 +74,7 @@ fn get_passphrase(plan: &Plan) -> Result<Option<String>> {
             Some(passphrase).filter(|p| !p.is_empty() || plan.passphrase_required)
         }
         PassphraseSource::None => None,
-    };
+    });
     if plan.passphrase_required && pass.is_none() {
         bail!(
             "The receipt records that a passphrase was used in key derivation. \
@@ -78,10 +86,11 @@ fn get_passphrase(plan: &Plan) -> Result<Option<String>> {
 }
 
 fn get_seed(plan: &Plan) -> Result<Vec<u8>> {
-    let mut phrase = String::new();
+    let mut phrase = Zeroizing::new(String::new());
     match &plan.seed_source {
         SeedSource::File(input_filename) => {
-            phrase = std::fs::read_to_string(input_filename)
+            std::fs::File::open(input_filename)
+                .and_then(|mut file| file.read_to_string(&mut phrase))
                 .with_context(|| format!("Could not read seed phrase from {input_filename}"))?;
         }
         SeedSource::Prompt => {
@@ -91,7 +100,7 @@ fn get_seed(plan: &Plan) -> Result<Vec<u8>> {
             std::io::stdin().read_to_string(&mut phrase)?;
         }
     }
-    let mut stripped = String::new();
+    let mut stripped = Zeroizing::new(String::with_capacity(phrase.len() + 1));
     for word in phrase.split_whitespace() {
         if word.is_empty() {
             continue;
@@ -110,7 +119,7 @@ fn output_keys_to_stdout(plan: &Plan, keys: &Keys) -> Result<()> {
     write_keys(
         plan,
         keys,
-        BufWriter::new(std::io::stdout()),
+        std::io::stdout(),
         /*output_as_text=*/ plan.text_to_stdout,
     )
 }
@@ -218,7 +227,7 @@ fn output_keys(plan: &Plan, keys: &Keys) -> Result<()> {
     };
     ensure_distinct_output(plan, &filename, plan.receipt_output.as_deref())?;
     write_output(&filename, plan.public_key, |output| {
-        write_keys(plan, keys, BufWriter::new(output), plan.text_to_file)
+        write_keys(plan, keys, output, plan.text_to_file)
     })
     .with_context(|| format!("Cannot write key to {filename}"))
 }
@@ -441,7 +450,8 @@ fn main() -> Result<()> {
         has_fingerprint: loaded.fingerprint.is_some(),
         with_pass: loaded.receipt.pass_role == receipt::PassRole::WithPass,
     });
-    let plan = plan::plan(&args, env, recovery)?;
+    let mut plan = plan::plan(&args, env, recovery)?;
+    drop(args);
     if let Some(loaded) = &loaded_receipt {
         console_logln!("Regenerating key from receipt:");
         console_logln!("{}", loaded.receipt.display());
@@ -461,12 +471,13 @@ fn main() -> Result<()> {
         ensure_distinct_output(&plan, receipt_path, None)?;
     }
 
-    let seed = get_seed(&plan)?;
-    let pass = get_passphrase(&plan)?;
+    let mut seed = Zeroizing::new(get_seed(&plan)?);
+    let pass = get_passphrase(&mut plan)?;
+    let has_passphrase = pass.is_some();
     if pass.is_none() {
         console_logln!("WARNING: Using no passphrase");
     }
-    let settings = plan.key_settings(seed, pass.as_deref());
+    let settings = plan.key_settings(std::mem::take(&mut *seed), pass.as_deref());
     console_logln!("Generating key entropy");
     let mut keys = match plan.algorithm {
         KeyAlgorithm::Hkdf => Keys::new_with_hkdf(settings),
@@ -477,7 +488,12 @@ fn main() -> Result<()> {
     // Keys.passphrase is what pgp.rs and ssh.rs encrypt the key file with.
     // The plan decides that separately from derivation, so -n cannot leave a
     // key file unprotected.
-    keys.passphrase = plan.output_passphrase(pass.as_deref());
+    if !plan.passphrase_encrypts_output {
+        keys.passphrase.zeroize();
+    } else if !plan.passphrase_in_derivation {
+        keys.passphrase = plan.output_passphrase(pass.as_deref());
+    }
+    drop(pass);
     console_logln!("Done generating key entropy");
     if let Some(loaded) = &loaded_receipt {
         verify_against_receipt(&plan, &keys, loaded)?;
@@ -487,7 +503,7 @@ fn main() -> Result<()> {
     // nothing behind, where a failure after the key was written would exit
     // non-zero with a secret key already on disk.
     if let Some(receipt_path) = &plan.receipt_output {
-        write_receipt(&plan, &keys, receipt_path, pass.is_some())?;
+        write_receipt(&plan, &keys, receipt_path, has_passphrase)?;
     }
     output_keys(&plan, &keys)
 }
