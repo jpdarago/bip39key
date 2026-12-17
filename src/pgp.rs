@@ -1,5 +1,6 @@
 use crate::keys::*;
 use crate::types::*;
+use zeroize::Zeroizing;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -95,12 +96,12 @@ fn s2k_key(passphrase: &str, salt: &[u8], count: usize) -> Vec<u8> {
     let mut hash = sha2::Sha256::new();
     // The implementation follows what GPG does, not the OpenPGP spec in the RFC.
     // See report by skeeto@ (https://dev.gnupg.org/T4676).
-    let mut buf = vec![0u8; passphrase.len() + salt.len()];
+    let mut buf = Zeroizing::new(vec![0u8; passphrase.len() + salt.len()]);
     buf[..salt.len()].copy_from_slice(salt);
     buf[salt.len()..].copy_from_slice(passphrase.as_bytes());
     let iterations = count / buf.len();
     for _ in 0..iterations {
-        hash.update(&buf);
+        hash.update(buf.as_slice());
     }
     let tail = count - iterations * buf.len();
     hash.update(&buf[..tail]);
@@ -114,11 +115,11 @@ fn s2k_encrypt(key: &[u8], passphrase: &str, out: &mut ByteCursor) -> Result<()>
     let max_s2k_count = s2k_byte_count(0xFF);
     let salt = &salt_and_iv[..8];
     let iv = &salt_and_iv[8..];
-    let encrypt_key = s2k_key(passphrase, salt, max_s2k_count);
-    let mut data = mpi_encode(key);
-    // Compute SHA1 and append it as HMAC to the data.
+    let encrypt_key = Zeroizing::new(s2k_key(passphrase, salt, max_s2k_count));
+    let mut data = Zeroizing::new(mpi_encode(key));
+    // Append the SHA-1 digest of the secret MPI before encryption.
     let mut mac = sha1::Sha1::new();
-    mac.update(&data);
+    mac.update(data.as_slice());
     data.extend(mac.finalize());
     // Encrypt data using AES.
     Aes256Cfb::new_from_slices(&encrypt_key, iv)
@@ -170,16 +171,16 @@ fn output_public_subkey(key: &EncryptKey, cursor: &mut ByteCursor) -> Result<()>
 }
 
 fn output_unencrypted_secret_subkey(key: &EncryptKey, out: &mut ByteCursor) -> Result<()> {
-    let mut cursor = ByteCursor::new(Vec::with_capacity(256));
+    let mut cursor = SecretCursor::with_capacity(256);
     let payload = public_subkey_payload(key)?;
     cursor.write_all(&payload)?;
     // S2K unencrypted i.e. without passphrase protection.
     cursor.write_all(&[0])?;
     // Keys from curve25519-dalek use little endian byte ordering, but OpenPGP (and therefore GPG)
     // uses big-endian representation of numbers.
-    let mut reverse_secret_key = key.private_key;
+    let mut reverse_secret_key = Zeroizing::new(key.private_key);
     reverse_secret_key.reverse();
-    let mpi_key = mpi_encode(&reverse_secret_key);
+    let mpi_key = Zeroizing::new(mpi_encode(&reverse_secret_key[..]));
     cursor.write_all(&mpi_key)?;
     cursor.write_u16::<BigEndian>(checksum(&mpi_key))?;
     output_as_packet(PacketType::PrivateSubkey, cursor.get_ref(), out)
@@ -195,9 +196,9 @@ fn output_encrypted_secret_subkey(
     cursor.write_all(&payload)?;
     // Keys from curve25519-dalek use little endian byte ordering, but OpenPGP (and therefore GPG)
     // uses big-endian representation of numbers.
-    let mut reverse_secret_key = key.private_key;
+    let mut reverse_secret_key = Zeroizing::new(key.private_key);
     reverse_secret_key.reverse();
-    s2k_encrypt(&reverse_secret_key, passphrase, &mut cursor)?;
+    s2k_encrypt(&reverse_secret_key[..], passphrase, &mut cursor)?;
     output_as_packet(PacketType::PrivateSubkey, cursor.get_ref(), out)
 }
 
@@ -221,12 +222,12 @@ fn output_public_auth_subkey(key: &AuthKey, cursor: &mut ByteCursor) -> Result<(
 }
 
 fn output_unencrypted_secret_auth_subkey(key: &AuthKey, out: &mut ByteCursor) -> Result<()> {
-    let mut cursor = ByteCursor::new(Vec::with_capacity(256));
+    let mut cursor = SecretCursor::with_capacity(256);
     let payload = public_auth_subkey_payload(key)?;
     cursor.write_all(&payload)?;
     // S2K unencrypted i.e. without passphrase protection.
     cursor.write_all(&[0])?;
-    let mpi_key = mpi_encode(&key.private_key);
+    let mpi_key = Zeroizing::new(mpi_encode(&key.private_key));
     cursor.write_all(&mpi_key)?;
     cursor.write_u16::<BigEndian>(checksum(&mpi_key))?;
     output_as_packet(PacketType::PrivateSubkey, cursor.get_ref(), out)
@@ -329,12 +330,12 @@ fn output_public_key(key: &SignKey, out: &mut ByteCursor) -> Result<()> {
 }
 
 fn output_unencrypted_secret_key(key: &SignKey, out: &mut ByteCursor) -> Result<()> {
-    let mut cursor = ByteCursor::new(Vec::with_capacity(256));
+    let mut cursor = SecretCursor::with_capacity(256);
     let payload = public_key_payload(key)?;
     cursor.write_all(&payload)?;
     // S2K unencrypted i.e. without passphrase protection.
     cursor.write_all(&[0])?;
-    let mpi_key = mpi_encode(&key.private_key);
+    let mpi_key = Zeroizing::new(mpi_encode(&key.private_key));
     cursor.write_all(&mpi_key)?;
     cursor.write_u16::<BigEndian>(checksum(&mpi_key))?;
     output_as_packet(PacketType::PrivateSignKey, cursor.get_ref(), out)
@@ -513,8 +514,8 @@ fn output_subkey_signature(key: &SignKey, subkey: &EncryptKey, out: &mut ByteCur
     output_as_packet(PacketType::Signature, packet_cursor.get_ref(), out)
 }
 
-pub fn output_as_packets<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
-    let mut buffer = ByteCursor::new(Vec::new());
+fn secret_packets(keys: &Keys) -> Result<SecretCursor> {
+    let mut buffer = SecretCursor::with_capacity(2048 + keys.user_id.user_id.len());
     if let Some(passphrase) = &keys.passphrase {
         output_encrypted_secret_key(&keys.sign_key, passphrase, &mut buffer)?;
     } else {
@@ -538,7 +539,11 @@ pub fn output_as_packets<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>)
         }
         output_auth_subkey_signature(&keys.sign_key, auth_key, &mut buffer)?;
     }
-    out.write_all(buffer.get_ref())?;
+    Ok(buffer)
+}
+
+pub fn output_as_packets<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
+    out.write_all(secret_packets(keys)?.get_ref())?;
     Ok(())
 }
 
@@ -559,14 +564,12 @@ fn armor_checksum(bytes: &[u8]) -> u32 {
 pub fn output_armored<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
     out.write_all(b"-----BEGIN PGP PRIVATE KEY BLOCK-----\n")?;
     out.write_all(b"Version: GnuPG v2\n\n")?;
-    let mut packets_cursor = ByteCursor::new(vec![]);
-    let mut buffer = std::io::BufWriter::new(&mut packets_cursor);
-    output_as_packets(keys, &mut buffer)?;
-    buffer.flush()?;
-    let packets = buffer.get_mut().get_mut();
-    out.write_all(crate::wrap::fixed_width(&BASE64.encode(&packets), 64).as_bytes())?;
+    let packets = secret_packets(keys)?;
+    let encoded = Zeroizing::new(BASE64.encode(packets.get_ref()));
+    let wrapped = Zeroizing::new(crate::wrap::fixed_width(&encoded, 64));
+    out.write_all(wrapped.as_bytes())?;
     let mut checksum_cursor = ByteCursor::new(vec![]);
-    let checksum = armor_checksum(packets);
+    let checksum = armor_checksum(packets.get_ref());
     checksum_cursor.write_all(&[
         ((checksum >> 16) & 0xFF) as u8,
         ((checksum >> 8) & 0xFF) as u8,

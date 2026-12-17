@@ -47,7 +47,7 @@ pub enum SeedSource {
     Stdin,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PassphraseSource {
     /// `-e`.
     Pinentry,
@@ -57,6 +57,26 @@ pub enum PassphraseSource {
     Prompt,
     /// Not a terminal and nothing was given: there is no passphrase.
     None,
+}
+
+impl fmt::Debug for PassphraseSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Flag(_) => "Flag([REDACTED])",
+            Self::Pinentry => "Pinentry",
+            Self::Prompt => "Prompt",
+            Self::None => "None",
+        })
+    }
+}
+
+impl Drop for PassphraseSource {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if let Self::Flag(secret) = self {
+            secret.zeroize();
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -598,6 +618,24 @@ mod tests {
             output_receipt: None,
             from_receipt: None,
         }
+    }
+
+    #[test]
+    fn debug_never_exposes_passphrase() {
+        let mut args = base_args();
+        args.passphrase = Some("sensitive-test-string".into());
+        let plan = plan(
+            &args,
+            Env {
+                stdin_is_terminal: false,
+                stdout_is_terminal: false,
+            },
+            None,
+        )
+        .unwrap();
+        let debug = format!("{args:?} {plan:?} {:?}", plan.passphrase_source);
+        assert!(!debug.contains("sensitive-test-string"));
+        assert!(debug.contains("REDACTED"));
     }
 
     /// Bits of `n` in order, one per call.

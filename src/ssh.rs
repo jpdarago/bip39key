@@ -1,5 +1,6 @@
 use crate::keys::*;
 use crate::types::*;
+use zeroize::Zeroizing;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -58,7 +59,7 @@ fn put_private_key_payload(keys: &Keys, check: u32, cursor: &mut ByteCursor) -> 
     put_u32(check, cursor)?;
     put_string("ssh-ed25519", cursor)?;
     put_bytes(&keys.sign_key.public_key, cursor)?;
-    let mut private_payload = ByteCursor::new(Vec::with_capacity(64));
+    let mut private_payload = SecretCursor::with_capacity(64);
     private_payload.write_all(&keys.sign_key.private_key)?;
     private_payload.write_all(&keys.sign_key.public_key)?;
     put_bytes(private_payload.get_mut(), cursor)?;
@@ -88,14 +89,14 @@ fn put_ssh_key_with_passphrase(
     // 1 secret key.
     put_u32(1, cursor)?;
     put_public_key(keys, cursor)?;
-    let mut private_key = ByteCursor::new(Vec::with_capacity(512));
+    let mut private_key = SecretCursor::with_capacity(512 + keys.user_id.user_id.len());
     put_private_key_payload(keys, check, &mut private_key)?;
     let content = private_key.get_mut();
     pad(16, content);
     // Run BCrypt to build the key and IV for AES 256 cipher, and encrypt the private key
     // buffer with it.
-    let mut buf = [0u8; 48];
-    bcrypt_pbkdf(passphrase, salt, rounds, &mut buf)?;
+    let mut buf = Zeroizing::new([0u8; 48]);
+    bcrypt_pbkdf(passphrase, salt, rounds, &mut buf[..])?;
     let mut stream = Aes256Ctr::new_from_slices(&buf[..32], &buf[32..])
         .map_err(|_| anyhow::anyhow!("bcrypt key or IV has the wrong length"))?;
     stream.apply_keystream(content);
@@ -113,7 +114,7 @@ fn put_ssh_key_without_passphrase(keys: &Keys, cursor: &mut ByteCursor) -> Resul
     // 1 secret key.
     put_u32(1, cursor)?;
     put_public_key(keys, cursor)?;
-    let mut private_key = ByteCursor::new(Vec::with_capacity(512));
+    let mut private_key = SecretCursor::with_capacity(512 + keys.user_id.user_id.len());
     put_private_key_payload(keys, /*check=*/ 0, &mut private_key)?;
     let content = private_key.get_mut();
     pad(8, content);
@@ -124,7 +125,7 @@ fn put_ssh_key_without_passphrase(keys: &Keys, cursor: &mut ByteCursor) -> Resul
 pub fn output_secret_as_pem<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<W>) -> Result<()> {
     // See https://cvsweb.openbsd.org/src/usr.bin/ssh/PROTOCOL.key?annotate=HEAD
     // for a detail of the contents of an OpenSSH private key.
-    let mut cursor = ByteCursor::new(Vec::with_capacity(1024));
+    let mut cursor = SecretCursor::with_capacity(1024 + keys.user_id.user_id.len());
     cursor.write_all(b"openssh-key-v1\x00")?;
     if let Some(passphrase) = &keys.passphrase {
         put_ssh_key_with_passphrase(keys, passphrase, &mut cursor)?;
@@ -133,7 +134,9 @@ pub fn output_secret_as_pem<W: Write>(keys: &Keys, out: &mut std::io::BufWriter<
     }
     // Emit the header only after encryption has succeeded.
     out.write_all(b"-----BEGIN OPENSSH PRIVATE KEY-----\n")?;
-    out.write_all(crate::wrap::fixed_width(&BASE64.encode(cursor.get_mut()), 70).as_bytes())?;
+    let encoded = Zeroizing::new(BASE64.encode(cursor.get_ref()));
+    let wrapped = Zeroizing::new(crate::wrap::fixed_width(&encoded, 70));
+    out.write_all(wrapped.as_bytes())?;
     out.write_all(b"\n-----END OPENSSH PRIVATE KEY-----\n")?;
     Ok(())
 }

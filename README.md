@@ -279,6 +279,18 @@ of entropy is provided. A passphrase's entropy depends on the algorithm used
 to generate the passphrase, and the passphrase length. Too short a passphrase
 can make the resulting key weak.
 
+## Handling secrets
+
+Prefer the interactive prompt or pinentry. A passphrase supplied with `-p`
+can remain in shell history and process arguments. If a word is invalid, the
+error identifies its position without printing the word or a suggested match.
+
+bip39key clears sensitive buffers it owns during normal cleanup, including
+mnemonics, passphrases, derived key bytes and private key packets. Copies can
+still remain in operating system buffers, dependencies, registers, swap or
+crash dumps. Library callers are responsible for clearing any secrets they
+retain, including returned seed bytes and serialized keys.
+
 ## Wordlist source
 
 The binary bundles the BIP39 english wordlist, available in the repo in [resources/bip39.txt](`https://github.com/jpdarago/bip39key/blob/main/resources/bip39.txt`).

@@ -35,7 +35,7 @@ pub enum KeyAlgorithm {
     Hkdf,
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 pub struct Args {
     /// RFC 2822 of the user, e.g. "User <user@email.com>".
@@ -160,4 +160,21 @@ pub struct Args {
         ]
     )]
     pub from_receipt: Option<String>,
+}
+
+impl fmt::Debug for Args {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Args")
+            .field("format", &self.format)
+            .field("algorithm", &self.algorithm)
+            .field("has_passphrase", &self.passphrase.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Args {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.passphrase.zeroize();
+    }
 }

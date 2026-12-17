@@ -1,6 +1,7 @@
 use crate::types::*;
 use hkdf::Hkdf;
 use sha2::Sha256;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Default key creation time: the timestamp of the Bitcoin genesis block. Any
 /// timestamp would work but this one is fairly recent, well established, and
@@ -21,6 +22,12 @@ pub struct SignKey {
     pub use_authorization_for_sign_key: bool,
 }
 
+fn key_bytes(bytes: &[u8]) -> Result<&[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected 32 secret key bytes, got {}", bytes.len()))
+}
+
 impl SignKey {
     pub fn new(
         secret_key_bytes: &[u8],
@@ -28,9 +35,7 @@ impl SignKey {
         expiration_timestamp_secs: Option<i64>,
         use_authorization_for_sign_key: bool,
     ) -> Result<SignKey> {
-        let mut input = [0u8; 32];
-        input.copy_from_slice(secret_key_bytes);
-        let secret_key = ed25519_dalek::SigningKey::from_bytes(&input);
+        let secret_key = ed25519_dalek::SigningKey::from_bytes(key_bytes(secret_key_bytes)?);
         Ok(SignKey {
             creation_timestamp_secs,
             expiration_timestamp_secs,
@@ -64,12 +69,11 @@ impl EncryptKey {
     ) -> Result<EncryptKey> {
         // Clamp the secret key bytes per Curve25519 specification.
         // See https://datatracker.ietf.org/doc/html/rfc7748#section-5 for more information.
-        let mut normalized_key = [0u8; 32];
-        normalized_key.copy_from_slice(secret_key_bytes);
+        let mut normalized_key = Zeroizing::new(*key_bytes(secret_key_bytes)?);
         normalized_key[0] &= 248;
         normalized_key[31] &= 127;
         normalized_key[31] |= 64;
-        let encrypt_secret_key: x25519_dalek::StaticSecret = normalized_key.into();
+        let encrypt_secret_key: x25519_dalek::StaticSecret = (*normalized_key).into();
         let encrypt_public_key = x25519_dalek::PublicKey::from(&encrypt_secret_key);
         Ok(EncryptKey {
             creation_timestamp_secs,
@@ -86,9 +90,7 @@ impl AuthKey {
         creation_timestamp_secs: i64,
         expiration_timestamp_secs: Option<i64>,
     ) -> Result<AuthKey> {
-        let mut input = [0u8; 32];
-        input.copy_from_slice(secret_key_bytes);
-        let secret_key = ed25519_dalek::SigningKey::from_bytes(&input);
+        let secret_key = ed25519_dalek::SigningKey::from_bytes(key_bytes(secret_key_bytes)?);
         Ok(AuthKey {
             creation_timestamp_secs,
             expiration_timestamp_secs,
@@ -109,7 +111,36 @@ pub struct Keys {
     pub passphrase: Option<String>,
 }
 
-fn run_argon(bytes: &[u8], user_id: &str, use_rfc9106_settings: bool) -> Result<Vec<u8>> {
+// dalek wipes its signing key on drop. Wipe our raw copies too.
+impl Drop for SignKey {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+impl Drop for AuthKey {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+impl Drop for EncryptKey {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        self.passphrase.zeroize();
+    }
+}
+
+fn run_argon(
+    bytes: &[u8],
+    user_id: &str,
+    use_rfc9106_settings: bool,
+) -> Result<Zeroizing<Vec<u8>>> {
     let config = if use_rfc9106_settings {
         let mut result = argon2::Config::rfc9106();
         result.hash_length = 64;
@@ -129,13 +160,17 @@ fn run_argon(bytes: &[u8], user_id: &str, use_rfc9106_settings: bool) -> Result<
             hash_length: 64,
         }
     };
-    Ok(argon2::hash_raw(bytes, user_id.as_bytes(), &config)?)
+    Ok(Zeroizing::new(argon2::hash_raw(
+        bytes,
+        user_id.as_bytes(),
+        &config,
+    )?))
 }
 
-fn hkdf_expand(prk: &[u8], info: &[u8], length: usize) -> Result<Vec<u8>> {
+fn hkdf_expand(prk: &[u8], info: &[u8], length: usize) -> Result<Zeroizing<Vec<u8>>> {
     let hkdf = Hkdf::<Sha256>::from_prk(prk)
         .map_err(|e| anyhow::anyhow!("HKDF-Expand: invalid PRK: {e}"))?;
-    let mut output = vec![0u8; length];
+    let mut output = Zeroizing::new(vec![0u8; length]);
     hkdf.expand(info, &mut output)
         .map_err(|e| anyhow::anyhow!("HKDF-Expand: {e}"))?;
     Ok(output)
@@ -154,21 +189,41 @@ pub struct KeySettings {
     pub use_authorization_for_sign_key: bool,
 }
 
+impl Drop for KeySettings {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+        self.passphrase.zeroize();
+    }
+}
+
+impl KeySettings {
+    fn hash_combined(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let Some(pass) = &self.passphrase else {
+            return run_argon(&self.seed, &self.user_id, self.use_rfc9106_settings);
+        };
+        // Allocate once so growing the buffer cannot leave a copy of the seed.
+        let mut input = Zeroizing::new(Vec::with_capacity(self.seed.len() + pass.len()));
+        input.extend_from_slice(&self.seed);
+        input.extend_from_slice(pass.as_bytes());
+        run_argon(&input, &self.user_id, self.use_rfc9106_settings)
+    }
+}
+
 impl Keys {
-    fn build_keys(secret_key_bytes: &[u8], settings: KeySettings) -> Result<Keys> {
+    fn build_keys(sign: &[u8], encrypt: &[u8], mut settings: KeySettings) -> Result<Keys> {
         Ok(Keys {
             user_id: UserId {
-                user_id: settings.user_id,
+                user_id: std::mem::take(&mut settings.user_id),
             },
             sign_key: SignKey::new(
-                &secret_key_bytes[..32],
+                sign,
                 settings.creation_timestamp_secs,
                 settings.expiration_timestamp_secs,
                 settings.use_authorization_for_sign_key,
             )?,
             encrypt_key: if settings.generate_encrypt_key {
                 Some(EncryptKey::new(
-                    &secret_key_bytes[32..],
+                    encrypt,
                     settings.creation_timestamp_secs,
                     settings.expiration_timestamp_secs,
                 )?)
@@ -177,7 +232,7 @@ impl Keys {
             },
             auth_key: None,
             age_key: None,
-            passphrase: settings.passphrase,
+            passphrase: settings.passphrase.take(),
         })
     }
 
@@ -189,22 +244,10 @@ impl Keys {
         let generate_age_key = settings.generate_age_key;
         let creation_timestamp_secs = settings.creation_timestamp_secs;
         let expiration_timestamp_secs = settings.expiration_timestamp_secs;
-        let prk = if let Some(pass) = &settings.passphrase {
-            let mut bytes = settings.seed.to_vec();
-            bytes.extend_from_slice(pass.as_bytes());
-            run_argon(&bytes, &settings.user_id, settings.use_rfc9106_settings)?
-        } else {
-            run_argon(
-                &settings.seed,
-                &settings.user_id,
-                settings.use_rfc9106_settings,
-            )?
-        };
-        let sign_key_bytes = hkdf_expand(&prk, b"bip39key-sign-v1", 32)?;
-        let encrypt_key_bytes = hkdf_expand(&prk, b"bip39key-encrypt-v1", 32)?;
-        let mut secret_key_bytes = sign_key_bytes;
-        secret_key_bytes.extend_from_slice(&encrypt_key_bytes);
-        let mut keys = Self::build_keys(&secret_key_bytes, settings)?;
+        let prk = settings.hash_combined()?;
+        let sign = hkdf_expand(&prk, b"bip39key-sign-v1", 32)?;
+        let encrypt = hkdf_expand(&prk, b"bip39key-encrypt-v1", 32)?;
+        let mut keys = Self::build_keys(&sign, &encrypt, settings)?;
         if generate_auth_key {
             let auth_key_bytes = hkdf_expand(&prk, b"bip39key-auth-v1", 32)?;
             keys.auth_key = Some(AuthKey::new(
@@ -225,48 +268,29 @@ impl Keys {
     }
 
     pub fn new_with_concat(settings: KeySettings) -> Result<Keys> {
-        // Derive 64 bytes by running Argon with the user id as salt.
-        let secret_key_bytes = if let Some(pass) = &settings.passphrase {
-            let mut bytes = settings.seed.to_vec();
-            bytes.extend_from_slice(pass.as_bytes());
-            run_argon(&bytes, &settings.user_id, settings.use_rfc9106_settings)?
-        } else {
-            run_argon(
-                &settings.seed,
-                &settings.user_id,
-                settings.use_rfc9106_settings,
-            )?
-        };
-        Self::build_keys(&secret_key_bytes, settings)
+        let bytes = settings.hash_combined()?;
+        let (sign, encrypt) = bytes.split_at(32);
+        Self::build_keys(sign, encrypt, settings)
     }
 
     pub fn new_with_xor(settings: KeySettings) -> Result<Keys> {
-        // Derive 64 bytes by running Argon with the user id as salt
-        let secret_key_bytes = if let Some(pass) = &settings.passphrase {
-            let bytes = run_argon(
-                &settings.seed,
-                &settings.user_id,
-                settings.use_rfc9106_settings,
-            )?;
-            // Generate another buffer with Argon for the passphrase and XOR it.
-            let passphrase_bytes = run_argon(
+        let mut bytes = run_argon(
+            &settings.seed,
+            &settings.user_id,
+            settings.use_rfc9106_settings,
+        )?;
+        if let Some(pass) = &settings.passphrase {
+            let mask = run_argon(
                 pass.as_bytes(),
                 &settings.user_id,
                 settings.use_rfc9106_settings,
             )?;
-            bytes
-                .iter()
-                .zip(passphrase_bytes.iter())
-                .map(|(lhs, rhs)| lhs ^ rhs)
-                .collect()
-        } else {
-            run_argon(
-                &settings.seed,
-                &settings.user_id,
-                settings.use_rfc9106_settings,
-            )?
-        };
-        Self::build_keys(&secret_key_bytes, settings)
+            for (byte, mask_byte) in bytes.iter_mut().zip(mask.iter()) {
+                *byte ^= mask_byte;
+            }
+        }
+        let (sign, encrypt) = bytes.split_at(32);
+        Self::build_keys(sign, encrypt, settings)
     }
 }
 
@@ -277,6 +301,16 @@ impl Keys {
 mod tests {
     use super::*;
     use ed25519_dalek::Signer;
+
+    #[test]
+    fn wrong_secret_lengths_return_errors() {
+        for len in [0, 31, 33, 64] {
+            let bytes = vec![0; len];
+            assert!(SignKey::new(&bytes, 0, None, false).is_err());
+            assert!(EncryptKey::new(&bytes, 0, None).is_err());
+            assert!(AuthKey::new(&bytes, 0, None).is_err());
+        }
+    }
 
     fn unhex(s: &str) -> Vec<u8> {
         hex::decode(s).unwrap()
@@ -319,7 +353,9 @@ mod tests {
         for (prk, info, okm) in cases {
             let okm = unhex(okm);
             assert_eq!(
-                hkdf_expand(&unhex(prk), &unhex(info), okm.len()).unwrap(),
+                hkdf_expand(&unhex(prk), &unhex(info), okm.len())
+                    .unwrap()
+                    .as_slice(),
                 okm
             );
         }

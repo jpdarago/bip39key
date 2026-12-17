@@ -1,4 +1,5 @@
 use anyhow::Context;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::types::*;
 use inquire::{Confirm, Password};
@@ -7,7 +8,7 @@ use std::process::{Command, Stdio};
 
 /// One complete Assuan response: any `D` data lines followed by `OK`/`ERR`.
 enum Response {
-    Ok(Option<Vec<u8>>),
+    Ok(Option<Zeroizing<Vec<u8>>>),
     Err(String),
 }
 
@@ -15,9 +16,9 @@ enum Response {
 /// terminating `OK` or `ERR` line. Status (`S`) and comment (`#`) lines are
 /// ignored.
 fn read_response<R: BufRead>(reader: &mut R) -> Result<Response> {
-    let mut data: Option<Vec<u8>> = None;
+    let mut data: Option<Zeroizing<Vec<u8>>> = None;
     loop {
-        let mut line = Vec::new();
+        let mut line = Zeroizing::new(Vec::new());
         if reader.read_until(b'\n', &mut line)? == 0 {
             anyhow::bail!("pinentry closed the connection unexpectedly");
         }
@@ -26,11 +27,14 @@ fn read_response<R: BufRead>(reader: &mut R) -> Result<Response> {
         }
         if let Some(d) = line.strip_prefix(b"D ") {
             // A data stream can span multiple lines, even within a UTF-8 character.
-            data.get_or_insert_with(Vec::new).extend_from_slice(d);
-        } else if line == b"OK" || line.starts_with(b"OK ") {
+            data.get_or_insert_with(Zeroizing::default)
+                .extend_from_slice(d);
+        } else if line.as_slice() == b"OK" || line.starts_with(b"OK ") {
             return Ok(Response::Ok(data));
         } else if line.starts_with(b"ERR ") {
-            return Ok(Response::Err(String::from_utf8(line)?));
+            return Ok(Response::Err(String::from_utf8(std::mem::take(
+                &mut *line,
+            ))?));
         }
     }
 }
@@ -53,7 +57,10 @@ fn assuan_decode(bytes: &[u8]) -> Result<String> {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).context("pinentry returned invalid UTF-8")
+    String::from_utf8(out).map_err(|err| {
+        err.into_bytes().zeroize();
+        anyhow::anyhow!("pinentry returned invalid UTF-8")
+    })
 }
 
 /// Get a passphrase from a pinentry program. Returns the empty string when
@@ -100,7 +107,7 @@ pub fn from_pinentry() -> Result<String> {
     let response = read_response(&mut reader)?;
     let _ = writeln!(stdin, "BYE");
     match response {
-        Response::Ok(data) => assuan_decode(data.as_deref().unwrap_or_default()),
+        Response::Ok(data) => assuan_decode(data.as_deref().map_or(&[], Vec::as_slice)),
         Response::Err(err) => {
             // 83886179 is GPG_ERR_CANCELED from the pinentry error source.
             if err.contains("83886179") || err.to_lowercase().contains("cancel") {
@@ -162,7 +169,7 @@ mod tests {
     fn test_read_response() {
         let mut input = "S KEYINFO fake\nD secret%25pass\nOK\n".as_bytes();
         match read_response(&mut input).unwrap() {
-            Response::Ok(Some(d)) => assert_eq!(d, b"secret%25pass"),
+            Response::Ok(Some(d)) => assert_eq!(d.as_slice(), b"secret%25pass"),
             _ => panic!("expected data response"),
         }
         let mut cancel = "ERR 83886179 Operation cancelled <Pinentry>\n".as_bytes();

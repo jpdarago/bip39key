@@ -49,7 +49,8 @@ pub fn identity(keys: &Keys) -> Result<String> {
 /// line, so the output stays deterministic.
 pub fn output_secret<W: Write>(keys: &Keys, out: &mut W) -> Result<()> {
     writeln!(out, "# public key: {}", recipient(keys)?)?;
-    writeln!(out, "{}", identity(keys)?)?;
+    let secret = zeroize::Zeroizing::new(identity(keys)?);
+    writeln!(out, "{}", secret.as_str())?;
     Ok(())
 }
 
