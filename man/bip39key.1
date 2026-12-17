@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH bip39key 1  "bip39key 1.11.0" 
+.TH bip39key 1  "bip39key 1.11.0"
 .SH NAME
 bip39key \- Generate deterministic OpenPGP and OpenSSH keys from BIP39/Electrum mnemonic seed phrases
 .SH SYNOPSIS
-\fBbip39key\fR [\fB\-u\fR|\fB\-\-user\-id\fR] [\fB\-i\fR|\fB\-\-input\-filename\fR] [\fB\-o\fR|\fB\-\-output\-filename\fR] [\fB\-d\fR|\fB\-\-creation\-timestamp\fR] [\fB\-y\fR|\fB\-\-expiration\-timestamp\fR] [\fB\-j\fR|\fB\-\-just\-signkey\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-a\fR|\fB\-\-armor\fR] [\fB\-k\fR|\fB\-\-public\-key\fR] [\fB\-p\fR|\fB\-\-passphrase\fR] [\fB\-e\fR|\fB\-\-pinentry\fR] [\fB\-s\fR|\fB\-\-seed\-format\fR] [\fB\-g\fR|\fB\-\-algorithm\fR] [\fB\-q\fR|\fB\-\-interactive\fR] [\fB\-r\fR|\fB\-\-use\-rfc9106\-settings\fR] [\fB\-b\fR|\fB\-\-authorization\-for\-sign\-key\fR] [\fB\-\-auth\-subkey\fR] [\fB\-n\fR|\fB\-\-skip\-passphrase\-for\-key\-material\fR] [\fB\-\-output\-receipt\fR] [\fB\-\-from\-receipt\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBbip39key\fR [\fB\-u\fR|\fB\-\-user\-id\fR] [\fB\-i\fR|\fB\-\-input\-filename\fR] [\fB\-o\fR|\fB\-\-output\-filename\fR] [\fB\-d\fR|\fB\-\-creation\-timestamp\fR] [\fB\-y\fR|\fB\-\-expiration\-timestamp\fR] [\fB\-j\fR|\fB\-\-just\-signkey\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-a\fR|\fB\-\-armor\fR] [\fB\-k\fR|\fB\-\-public\-key\fR] [\fB\-p\fR|\fB\-\-passphrase\fR] [\fB\-e\fR|\fB\-\-pinentry\fR] [\fB\-s\fR|\fB\-\-seed\-format\fR] [\fB\-\-allow\-short\-electrum\fR] [\fB\-g\fR|\fB\-\-algorithm\fR] [\fB\-q\fR|\fB\-\-interactive\fR] [\fB\-r\fR|\fB\-\-use\-rfc9106\-settings\fR] [\fB\-b\fR|\fB\-\-authorization\-for\-sign\-key\fR] [\fB\-\-auth\-subkey\fR] [\fB\-n\fR|\fB\-\-skip\-passphrase\-for\-key\-material\fR] [\fB\-\-output\-receipt\fR] [\fB\-\-from\-receipt\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
 .SH DESCRIPTION
 Generate deterministic OpenPGP and OpenSSH keys from BIP39/Electrum mnemonic seed phrases
 .SH OPTIONS
@@ -66,6 +66,9 @@ bip39
 .IP \(bu 2
 electrum
 .RE
+.TP
+\fB\-\-allow\-short\-electrum\fR
+Recover a legacy Electrum key made with fewer than 12 words. Unsafe for new keys
 .TP
 \fB\-g\fR, \fB\-\-algorithm\fR \fI<ALGORITHM>\fR [default: xor]
 Key derivation algorithm: xor (legacy default), concat, hkdf (recommended for new keys). Use \-\-algorithm hkdf for new keys. Defaults to xor for backward compatibility

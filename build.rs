@@ -224,7 +224,9 @@ Error (invalid arguments, unreadable input, passphrase mismatch, etc.).
         .as_bytes(),
     );
 
-    fs::write(man_dir.join("bip39key.1"), buf)?;
+    // clap_mangen leaves trailing spaces on the title and synopsis lines.
+    let page = std::str::from_utf8(&buf).map_err(std::io::Error::other)?;
+    fs::write(man_dir.join("bip39key.1"), page.replace(" \n", "\n"))?;
 
     update_readme_usage(&out_dir.join("README.md"))?;
 

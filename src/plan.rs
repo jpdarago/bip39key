@@ -130,6 +130,7 @@ impl Warning {
 pub struct Plan {
     pub seed_source: SeedSource,
     pub seed_format: SeedFormat,
+    pub allow_short_electrum: bool,
 
     pub passphrase_source: PassphraseSource,
     /// Whether a passphrase, if there is one, is mixed into the key material.
@@ -201,6 +202,23 @@ impl Plan {
         } else {
             PassRole::NoPass
         }
+    }
+
+    /// bcrypt rejects empty passwords. Check prompt and pinentry results too,
+    /// before creating a receipt or touching the destination.
+    pub fn validate_output_passphrase(
+        &self,
+        passphrase: Option<&str>,
+    ) -> std::result::Result<(), PlanError> {
+        if self.format == OutputFormat::Ssh
+            && self.passphrase_encrypts_output
+            && passphrase == Some("")
+        {
+            return Err(PlanError(
+                "An SSH private key cannot be encrypted with an empty passphrase.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The passphrase the encoders encrypt the key file with, if any.
@@ -288,6 +306,12 @@ fn validate(args: &Args) -> std::result::Result<(), PlanError> {
             user_id.len(),
             user_id
         );
+    }
+    if user_id.chars().any(char::is_control) {
+        bail!("--user-id must not contain control characters or line breaks");
+    }
+    if args.allow_short_electrum && args.seed_format != SeedFormat::Electrum {
+        bail!("--allow-short-electrum requires an Electrum seed");
     }
     if args.output_receipt.is_some() {
         // A receipt with a colon in the user ID cannot be parsed back; fail
@@ -507,9 +531,10 @@ pub fn plan(
         .cloned()
         .collect();
 
-    Ok(Plan {
+    let plan = Plan {
         seed_source,
         seed_format: args.seed_format.clone(),
+        allow_short_electrum: args.allow_short_electrum,
         passphrase_source,
         passphrase_in_derivation,
         passphrase_encrypts_output,
@@ -533,7 +558,9 @@ pub fn plan(
         recovery,
         input_files,
         warnings,
-    })
+    };
+    plan.validate_output_passphrase(args.passphrase.as_deref())?;
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -560,6 +587,7 @@ mod tests {
             passphrase: None,
             pinentry: false,
             seed_format: SeedFormat::Bip39,
+            allow_short_electrum: false,
             use_concatenation: false,
             algorithm: KeyAlgorithm::Xor,
             interactive: None,
@@ -1064,6 +1092,7 @@ mod tests {
                 public_key: bits.next(),
                 passphrase,
                 pinentry: bits.next(),
+                allow_short_electrum: false,
                 seed_format: if bits.next() { SeedFormat::Electrum } else { SeedFormat::Bip39 },
                 use_concatenation: bits.next(),
                 algorithm,

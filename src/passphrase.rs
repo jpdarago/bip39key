@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 /// One complete Assuan response: any `D` data lines followed by `OK`/`ERR`.
 enum Response {
-    Ok(Option<String>),
+    Ok(Option<Vec<u8>>),
     Err(String),
 }
 
@@ -15,20 +15,22 @@ enum Response {
 /// terminating `OK` or `ERR` line. Status (`S`) and comment (`#`) lines are
 /// ignored.
 fn read_response<R: BufRead>(reader: &mut R) -> Result<Response> {
-    let mut data: Option<String> = None;
+    let mut data: Option<Vec<u8>> = None;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        let mut line = Vec::new();
+        if reader.read_until(b'\n', &mut line)? == 0 {
             anyhow::bail!("pinentry closed the connection unexpectedly");
         }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if let Some(d) = line.strip_prefix("D ") {
-            // Do not trim: everything after "D " is passphrase data.
-            data = Some(d.to_string());
-        } else if line == "OK" || line.starts_with("OK ") {
+        while matches!(line.last(), Some(b'\r' | b'\n')) {
+            line.pop();
+        }
+        if let Some(d) = line.strip_prefix(b"D ") {
+            // A data stream can span multiple lines, even within a UTF-8 character.
+            data.get_or_insert_with(Vec::new).extend_from_slice(d);
+        } else if line == b"OK" || line.starts_with(b"OK ") {
             return Ok(Response::Ok(data));
-        } else if line.starts_with("ERR ") {
-            return Ok(Response::Err(line.to_string()));
+        } else if line.starts_with(b"ERR ") {
+            return Ok(Response::Err(String::from_utf8(line)?));
         }
     }
 }
@@ -37,13 +39,12 @@ fn read_response<R: BufRead>(reader: &mut R) -> Result<Response> {
 /// `%`, CR, and LF in `D` lines; decoding any `%XX` sequence covers all of
 /// them. Without this, a passphrase containing such bytes derives a
 /// different key via pinentry than via the interactive prompt.
-fn assuan_decode(data: &str) -> String {
-    let bytes = data.as_bytes();
+fn assuan_decode(bytes: &[u8]) -> Result<String> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&data[i + 1..i + 3], 16) {
+            if let Ok([v]) = <[u8; 1] as hex::FromHex>::from_hex(&bytes[i + 1..i + 3]) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -52,7 +53,7 @@ fn assuan_decode(data: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).context("pinentry returned invalid UTF-8")
 }
 
 /// Get a passphrase from a pinentry program. Returns the empty string when
@@ -99,7 +100,7 @@ pub fn from_pinentry() -> Result<String> {
     let response = read_response(&mut reader)?;
     let _ = writeln!(stdin, "BYE");
     match response {
-        Response::Ok(data) => Ok(data.map(|d| assuan_decode(&d)).unwrap_or_default()),
+        Response::Ok(data) => assuan_decode(data.as_deref().unwrap_or_default()),
         Response::Err(err) => {
             // 83886179 is GPG_ERR_CANCELED from the pinentry error source.
             if err.contains("83886179") || err.to_lowercase().contains("cancel") {
@@ -136,22 +137,32 @@ mod tests {
 
     #[test]
     fn test_assuan_decode() {
-        assert_eq!(assuan_decode("plain"), "plain");
-        assert_eq!(assuan_decode("pass%25word"), "pass%word");
-        assert_eq!(assuan_decode("line%0Abreak"), "line\nbreak");
-        assert_eq!(assuan_decode("cr%0Dhere"), "cr\rhere");
+        assert_eq!(assuan_decode(b"plain").unwrap(), "plain");
+        assert_eq!(assuan_decode(b"pass%25word").unwrap(), "pass%word");
+        assert_eq!(assuan_decode(b"line%0Abreak").unwrap(), "line\nbreak");
+        assert_eq!(assuan_decode(b"cr%0Dhere").unwrap(), "cr\rhere");
         // Trailing or malformed escapes pass through unchanged.
-        assert_eq!(assuan_decode("dangling%2"), "dangling%2");
-        assert_eq!(assuan_decode("not%zzhex"), "not%zzhex");
+        assert_eq!(assuan_decode(b"dangling%2").unwrap(), "dangling%2");
+        assert_eq!(assuan_decode(b"not%zzhex").unwrap(), "not%zzhex");
         // Trailing spaces are preserved (no trimming).
-        assert_eq!(assuan_decode("spaces  "), "spaces  ");
+        assert_eq!(assuan_decode(b"spaces  ").unwrap(), "spaces  ");
+    }
+
+    #[test]
+    fn multiline_response_preserves_bytes_and_spaces() {
+        let mut input = &b"D one %2\r\nS status\nD 5\xc3\nD \xa9 two \nOK\n"[..];
+        let Response::Ok(Some(data)) = read_response(&mut input).unwrap() else {
+            panic!("expected data");
+        };
+        assert_eq!(assuan_decode(&data).unwrap(), "one %é two ");
+        assert!(assuan_decode(b"%FF").is_err());
     }
 
     #[test]
     fn test_read_response() {
         let mut input = "S KEYINFO fake\nD secret%25pass\nOK\n".as_bytes();
         match read_response(&mut input).unwrap() {
-            Response::Ok(Some(d)) => assert_eq!(d, "secret%25pass"),
+            Response::Ok(Some(d)) => assert_eq!(d, b"secret%25pass"),
             _ => panic!("expected data response"),
         }
         let mut cancel = "ERR 83886179 Operation cancelled <Pinentry>\n".as_bytes();

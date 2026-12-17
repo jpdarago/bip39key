@@ -34,6 +34,8 @@ qrcode = { version = "0.15", default-features = false }
 rust-argon2 = "3"
 sha1 = "0.11"
 sha2 = "0.11"
+same-file = "1"
+tempfile = "3"
 strsim = "0.11.1"
 tiny-bip39 = "2"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
@@ -52,4 +54,3 @@ proptest = "1"
 # latest rand.
 rand = "0.8"
 ssh-key = { version = "0.6", features = ["ed25519", "encryption"] }
-tempfile = "3"

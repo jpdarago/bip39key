@@ -1569,7 +1569,14 @@ fn test_output_onto_seed_file_is_rejected() {
     let seed = seed_path.to_str().unwrap().to_string();
     let respelled = dir.path().join(".").join("seed.txt");
 
-    for output in [seed.as_str(), respelled.to_str().unwrap()] {
+    let alias = dir.path().join("hard-link");
+    fs::hard_link(&seed_path, &alias).unwrap();
+
+    for output in [
+        seed.as_str(),
+        respelled.to_str().unwrap(),
+        alias.to_str().unwrap(),
+    ] {
         let args = [
             "-u",
             "Alice <alice@example.com>",
@@ -1601,6 +1608,75 @@ fn run_bip39key_raw(seed: &[&str], flags: &[&str]) -> io::Result<Output> {
         .stderr_capture()
         .unchecked()
         .run()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn key_flush_failure_is_reported() {
+    let result = run_bip39key_raw(
+        BIP39,
+        &["-u", REALNAME, "-k", "-f", "ssh", "-o", "/dev/full"],
+    )
+    .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("flush key output"));
+}
+
+#[test]
+fn invalid_ssh_inputs_leave_existing_output_untouched() {
+    let dir = TempDir::new().unwrap();
+    let key = dir.path().join("key");
+    let receipt = dir.path().join("receipt");
+    fs::write(&key, "original").unwrap();
+    for (uid, flags, expected) in [
+        (REALNAME, ["-p", ""], "empty passphrase"),
+        ("Alice\nextra line", ["-k", "-n"], "control characters"),
+        ("Alice\rextra line", ["-k", "-n"], "control characters"),
+    ] {
+        let result = run_bip39key_raw(
+            BIP39,
+            &[
+                "-u",
+                uid,
+                "-f",
+                "ssh",
+                flags[0],
+                flags[1],
+                "-o",
+                key.to_str().unwrap(),
+                "--output-receipt",
+                receipt.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+        assert_eq!(fs::read_to_string(&key).unwrap(), "original");
+        assert!(!receipt.exists());
+    }
+    // No receipt requested, so receipt-specific validation cannot catch this.
+    let result = run_bip39key_raw(BIP39, &["-u", "Alice\nextra line", "-f", "ssh", "-k"]).unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn html_receipt_missing_primary_fingerprint_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let receipt = dir.path().join("receipt");
+    let path = receipt.to_str().unwrap();
+    run_bip39key(
+        BIP39,
+        REALNAME,
+        &["-f", "ssh", "-k", "--output-receipt", path],
+    )
+    .unwrap();
+    let html = fs::read_to_string(path).unwrap();
+    fs::write(path, html.replace("data-bip39key-fingerprint=", "missing=")).unwrap();
+    let result = run_bip39key_raw(BIP39, &["--from-receipt", path]).unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing its fingerprint"));
 }
 
 #[test]
